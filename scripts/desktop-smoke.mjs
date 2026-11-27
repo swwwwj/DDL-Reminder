@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
-const artifacts = join(root, 'artifacts');
+const packaged = process.argv.includes('--packaged');
+const artifacts = join(root, 'artifacts', ...(packaged ? ['packaged'] : []));
 await mkdir(artifacts, { recursive: true });
 const profile = await mkdtemp(join(artifacts, 'smoke-profile-'));
 const env = { ...process.env, DDL_TEST_DATA: profile };
@@ -14,7 +15,14 @@ const due = new Date(Date.now() + 3_600_000);
 const chinaDue = new Date(due.getTime() + 8 * 3_600_000).toISOString().slice(0, 16);
 
 async function launch() {
-  const instance = await electron.launch({ args: [root], cwd: root, env, timeout: 30_000 });
+  const instance = await electron.launch({
+    ...(packaged
+      ? { executablePath: join(root, 'release/win-unpacked/DDL Reminder.exe'), args: [] }
+      : { args: [root] }),
+    cwd: root,
+    env,
+    timeout: 30_000,
+  });
   const page = await instance.firstWindow();
   page.on('pageerror', (error) => errors.push(error.message));
   await expect(page.getByRole('heading', { name: /把时间/ })).toBeVisible();

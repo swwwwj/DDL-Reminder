@@ -20,8 +20,8 @@
     "test": "vitest run",
     "test:desktop": "node scripts/desktop-smoke.mjs",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm test",
-    "dist": "npm run build && electron-builder --win nsis --x64",
-    "dist:portable": "npm run build && electron-builder --win portable --x64",
+    "dist": "npm run build && electron-builder --publish never --win nsis --x64",
+    "dist:portable": "npm run build && electron-builder --publish never --win portable --x64",
     "prepare": "node scripts/install-hooks.mjs"
   },
   "dependencies": {

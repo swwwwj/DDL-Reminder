@@ -17,6 +17,8 @@ node scripts/desktop-smoke.mjs --packaged
 
 不要将密码、Token 或签名证书放入仓库。构建签名通过 electron-builder 的受保护环境变量注入；未配置证书时产物为未签名安装器，Windows 可能提示未知发布者。
 
+所有构建命令显式指定 `--publish never`。CI 只生成并上传运行产物，不创建 GitHub Release，不要求发布 Token。发布应作为单独的维护操作。
+
 ## 产物
 
 - `release/DDL-Reminder-<version>-x64-Setup.exe`：每用户安装器，可选择目录与创建快捷方式。

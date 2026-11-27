@@ -108,6 +108,15 @@ export function TaskCard({
               </>
             )}
           </span>
+          {task.source === 'web' && !task.completed && (
+            <span className="source-label">
+              {task.submissionStatus === 'partial'
+                ? '部分题目已提交'
+                : task.submissionStatus === 'unknown'
+                  ? '提交状态待核对'
+                  : '未提交'}
+            </span>
+          )}
           {task.importance !== 'normal' && (
             <span className="flag-label">
               <Flag size={11} />

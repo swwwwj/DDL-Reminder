@@ -12,18 +12,17 @@ import {
   ArrowUpRight,
   PanelLeftClose,
   ChevronRight,
-  Sparkles,
   ListFilter,
   Pin,
   Download,
   Upload,
-  Link2,
   Check,
-  Trash2,
   Bell,
   Leaf,
 } from 'lucide-react';
-import type { Preferences, Source, Task, ViewState } from '../../shared/model';
+import type { Preferences, SyncProgress, Task, ViewState } from '../../shared/model';
+import { isUpcomingTask } from '../../shared/visibility';
+import { PortalConnection } from './PortalConnection';
 import { sortTasks } from '../../shared/priority';
 import { Dialog, IconButton, TaskCard, TaskForm } from './components';
 
@@ -60,6 +59,7 @@ export function App() {
   const [query, setQuery] = useState('');
   const [now, setNow] = useState(Date.now());
   const [syncing, setSyncing] = useState(false);
+  const [progress, setProgress] = useState<SyncProgress | null>(null);
   const [toast, setToast] = useState('');
   const [editing, setEditing] = useState<Task | 'new' | null>(null);
   const [deleting, setDeleting] = useState<Task | null>(null);
@@ -75,10 +75,12 @@ export function App() {
       .catch((error: unknown) => setToast(friendlyError(error)));
     const offState = window.desktop.onState(setState);
     const offSync = window.desktop.onSync(setSyncing);
+    const offProgress = window.desktop.onProgress(setProgress);
     const timer = setInterval(() => setNow(Date.now()), 30_000);
     return () => {
       offState();
       offSync();
+      offProgress();
       clearInterval(timer);
     };
   }, []);
@@ -101,7 +103,11 @@ export function App() {
       const result = await window.desktop.sync();
       setState(result);
       const failed = result.sources.filter((source) => source.enabled && source.lastError);
-      setToast(failed.length ? `${failed.length} 个页面需要检查，请查看网页连接。` : '同步完成');
+      setToast(
+        failed.length
+          ? '部分课程需要检查，请查看账号同步状态。'
+          : `已扫描 ${result.sources[0]?.courseCount ?? 0} 门课程，同步完成`,
+      );
     } catch (error) {
       setToast(friendlyError(error));
     } finally {
@@ -109,7 +115,8 @@ export function App() {
     }
   }
   const tasks = state?.tasks ?? [];
-  const active = tasks.filter((task) => !task.completed);
+  const active = tasks.filter((task) => isUpcomingTask(task, now));
+  const completedTasks = tasks.filter((task) => task.completed);
   const day = 86_400_000;
   const todayEnd = Date.parse(
     `${new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date(now))}T23:59:59+08:00`,
@@ -119,7 +126,7 @@ export function App() {
   const awaiting = active.filter((task) => !task.dueAt);
   let visible =
     page === 'completed'
-      ? tasks.filter((task) => task.completed)
+      ? completedTasks
       : page === 'today'
         ? dueToday
         : page === 'week'
@@ -132,7 +139,7 @@ export function App() {
     sort === 'priority'
       ? sortTasks(visible, now)
       : [...visible].sort((a, b) => (a.dueAt ?? '9999').localeCompare(b.dueAt ?? '9999'));
-  const completed = tasks.length - active.length;
+  const completed = completedTasks.length;
   const sources = state?.sources ?? [];
   const latest = sources
     .map((source) => source.lastSyncedAt)
@@ -140,7 +147,8 @@ export function App() {
     .sort()
     .at(-1);
   const sourceError = sources.some((source) => source.enabled && source.lastError);
-  const completion = tasks.length ? Math.round((completed / tasks.length) * 100) : 0;
+  const completion =
+    active.length + completed ? Math.round((completed / (active.length + completed)) * 100) : 0;
   const renderTask = (task: Task) => (
     <TaskCard
       key={task.id}
@@ -184,7 +192,7 @@ export function App() {
           />
         </div>
         <span className="window-title">
-          DDL Reminder <span> / </span> 你的时间，自有节奏
+          DDL Reminder {state?.testMode && <span>示例数据 · 测试环境</span>}
         </span>
         <IconButton
           label="切换置顶"
@@ -311,7 +319,17 @@ export function App() {
             </button>
           </div>
           {page === 'sources' ? (
-            <Sources sources={sources} syncing={syncing} onSync={sync} run={run} />
+            <PortalConnection
+              source={sources[0]}
+              syncing={syncing}
+              progress={progress}
+              onSync={() => {
+                void sync();
+              }}
+              onLogin={() => {
+                void run(() => window.desktop.openSource());
+              }}
+            />
           ) : page === 'settings' && state ? (
             <Settings preferences={state.preferences} run={run} toast={setToast} />
           ) : (
@@ -409,7 +427,6 @@ export function App() {
                       {page === 'today' ? '今天，专注这些' : titles[page]}
                       <span className="count-badge">{visible.length}</span>
                     </h2>
-                    <p>按截止时间、重要程度和预计耗时安排顺序</p>
                   </div>
                   <button className="button text" onClick={() => setEditing('new')}>
                     <Plus size={15} />
@@ -498,8 +515,6 @@ export function App() {
                 </button>
               )}
               <div className="bottom-note">
-                <Sparkles size={13} />
-                <span>计划可以调整，你的节奏由你决定。</span>
                 <button onClick={() => setPage('all')}>
                   查看全部任务
                   <ArrowUpRight size={12} />
@@ -513,14 +528,13 @@ export function App() {
         <button onClick={() => setPage('sources')}>
           <span className={`status-dot ${sourceError ? 'amber' : latest ? 'connected' : ''}`} />
           {syncing
-            ? '正在读取网页…'
+            ? '正在读取课程…'
             : sourceError
-              ? '网页连接需要检查'
+              ? '账号同步需要检查'
               : latest
                 ? `上次同步 ${new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit' }).format(new Date(latest))}`
-                : '希冀尚未同步'}
+                : '希冀账号尚未同步'}
         </button>
-        <span className="status-middle">保存在这台电脑上</span>
         <button
           disabled={syncing || !sources.length}
           onClick={() => {
@@ -528,7 +542,7 @@ export function App() {
           }}
         >
           <RefreshCw size={12} className={syncing ? 'spinning' : ''} />
-          同步网页
+          同步课程
         </button>
       </footer>
       {toast && (
@@ -585,292 +599,6 @@ function ClockIcon() {
   return <CalendarRange size={18} />;
 }
 
-function Sources({
-  sources,
-  syncing,
-  onSync,
-  run,
-}: {
-  sources: Source[];
-  syncing: boolean;
-  onSync: () => Promise<void>;
-  run: <T>(operation: () => Promise<T>) => Promise<T | undefined>;
-}) {
-  const [adding, setAdding] = useState<Source | 'new' | null>(null);
-  const [removing, setRemoving] = useState<Source | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  return (
-    <>
-      <section className="page-heading">
-        <span className="eyebrow">CONNECTED, AT YOUR PACE</span>
-        <h1>让截止日期，自己归位。</h1>
-        <p>登录希冀，添加你的作业页面，之后定期自动同步。</p>
-      </section>
-      <section className="connect-card">
-        <div className="portal-logo">
-          <Globe2 size={28} />
-        </div>
-        <div>
-          <h2>武汉大学 · 希冀平台</h2>
-          <p>cslabcg.whu.edu.cn</p>
-        </div>
-        <span className="connection-badge">本机会话</span>
-      </section>
-      <div className="setup-steps">
-        <div>
-          <span>01</span>
-          <strong>在独立窗口登录</strong>
-          <p>账号密码直接输入学校网页。</p>
-        </div>
-        <div>
-          <span>02</span>
-          <strong>进入自己的作业列表</strong>
-          <p>每门课程的列表可分别添加。</p>
-        </div>
-        <div>
-          <span>03</span>
-          <strong>收录页面，开始同步</strong>
-          <p>只有已添加页面会定期读取。</p>
-        </div>
-      </div>
-      <div className="source-buttons">
-        <button
-          className="button primary"
-          onClick={() => {
-            void run(() => window.desktop.openSource());
-          }}
-        >
-          打开希冀登录
-          <ArrowUpRight size={14} />
-        </button>
-        <button
-          className="button secondary"
-          onClick={() => {
-            void run(() => window.desktop.captureSource());
-          }}
-        >
-          <Link2 size={14} />
-          收录当前网页
-        </button>
-        <button
-          className="button text"
-          onClick={() => {
-            setError('');
-            setAdding('new');
-          }}
-        >
-          <Plus size={14} />
-          填写页面地址
-        </button>
-      </div>
-      <p className="notice">
-        完成登录后可关闭网页窗口。登录失效时会提示重登，不会删除已有任务。当前适配读取页面内的任务和明确截止时间；分页、其他课程及单独的详情页需分别添加。首次同步请对照原网页检查完整性。
-      </p>
-      <header className="section-heading source-section-heading">
-        <div>
-          <h2>
-            已连接的页面 <span className="count-badge">{sources.length}</span>
-          </h2>
-          <p>默认每 15 分钟同步，可在偏好设置调整</p>
-        </div>
-        <button
-          className="button secondary"
-          disabled={syncing || !sources.length}
-          onClick={() => {
-            void onSync();
-          }}
-        >
-          <RefreshCw size={14} className={syncing ? 'spinning' : ''} />
-          {syncing ? '同步中…' : '立即同步'}
-        </button>
-      </header>
-      {!sources.length && (
-        <div className="empty-source">
-          <Link2 size={24} />
-          <p>还没有添加网页。先登录，再收录你的作业列表。</p>
-        </div>
-      )}
-      <div className="sources-list">
-        {sources.map((source) => (
-          <article className="source-card" key={source.id}>
-            <div className="source-card-main">
-              <span className="source-card-icon">
-                <Globe2 size={18} />
-              </span>
-              <div>
-                <strong>{source.name}</strong>
-                <small>
-                  {source.course || '未指定课程'} ·{' '}
-                  {source.lastSyncedAt ? `已识别 ${source.lastCount} 项` : '等待首次同步'}
-                </small>
-                <p className="source-url">{source.url}</p>
-              </div>
-              <label className="toggle-label">
-                <input
-                  type="checkbox"
-                  aria-label={`启用 ${source.name}`}
-                  checked={source.enabled}
-                  onChange={(event) => {
-                    void run(() =>
-                      window.desktop.saveSource(
-                        {
-                          name: source.name,
-                          url: source.url,
-                          course: source.course,
-                          enabled: event.target.checked,
-                        },
-                        source.id,
-                      ),
-                    );
-                  }}
-                />
-                <span className="switch" />
-              </label>
-            </div>
-            {source.lastError && (
-              <p className="source-error" role="status">
-                {source.lastError}
-              </p>
-            )}
-            <div className="source-card-footer">
-              <span>
-                {source.lastSyncedAt
-                  ? `上次成功：${new Date(source.lastSyncedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}`
-                  : '尚无成功同步记录'}
-              </span>
-              <div>
-                <button
-                  onClick={() => {
-                    void run(() => window.desktop.openSource(source.id));
-                  }}
-                >
-                  打开网页
-                  <ArrowUpRight size={12} />
-                </button>
-                <button
-                  onClick={() => {
-                    setError('');
-                    setAdding(source);
-                  }}
-                >
-                  编辑
-                </button>
-                <IconButton label={`移除 ${source.name}`} onClick={() => setRemoving(source)}>
-                  <Trash2 size={13} />
-                </IconButton>
-              </div>
-            </div>
-          </article>
-        ))}
-      </div>
-      {adding && (
-        <Dialog
-          title={adding === 'new' ? '添加作业网页' : '编辑网页连接'}
-          onClose={() => setAdding(null)}
-        >
-          <form
-            className="form"
-            onSubmit={async (event) => {
-              event.preventDefault();
-              setBusy(true);
-              setError('');
-              const data = new FormData(event.currentTarget);
-              try {
-                await window.desktop.saveSource(
-                  {
-                    name: String(data.get('name')),
-                    url: String(data.get('url')),
-                    course: String(data.get('course')),
-                    enabled: adding === 'new' ? true : adding.enabled,
-                  },
-                  adding === 'new' ? undefined : adding.id,
-                );
-                setAdding(null);
-              } catch (reason) {
-                setError(friendlyError(reason));
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
-            <label>
-              页面名称
-              <input
-                autoFocus
-                name="name"
-                required
-                maxLength={100}
-                placeholder="例如：软件工程 · 作业列表"
-                defaultValue={adding === 'new' ? '' : adding.name}
-              />
-            </label>
-            <label>
-              网页地址
-              <input
-                name="url"
-                type="url"
-                required
-                maxLength={2048}
-                placeholder="https://cslabcg.whu.edu.cn/…"
-                defaultValue={adding === 'new' ? '' : adding.url}
-              />
-            </label>
-            <label>
-              所属课程
-              <input
-                name="course"
-                maxLength={100}
-                placeholder="软件工程"
-                defaultValue={adding === 'new' ? '' : adding.course}
-              />
-            </label>
-            <p className="notice">
-              添加登录后能看到截止时间的页面。不要填写带密码或登录票据的链接。
-            </p>
-            {error && (
-              <p role="alert" className="error-text">
-                {error}
-              </p>
-            )}
-            <footer className="dialog-footer">
-              <button type="button" className="button secondary" onClick={() => setAdding(null)}>
-                取消
-              </button>
-              <button className="button primary" disabled={busy} type="submit">
-                {busy ? '正在保存…' : '保存网页'}
-              </button>
-            </footer>
-          </form>
-        </Dialog>
-      )}
-      {removing && (
-        <Dialog title="移除网页连接？" onClose={() => setRemoving(null)}>
-          <div className="form">
-            <p>停止同步“{removing.name}”。已经导入的任务会保留。</p>
-            <footer className="dialog-footer">
-              <button className="button secondary" onClick={() => setRemoving(null)}>
-                取消
-              </button>
-              <button
-                className="button danger"
-                onClick={() => {
-                  void run(async () => {
-                    await window.desktop.deleteSource(removing.id);
-                    setRemoving(null);
-                  });
-                }}
-              >
-                移除连接
-              </button>
-            </footer>
-          </div>
-        </Dialog>
-      )}
-    </>
-  );
-}
-
 function Settings({
   preferences,
   run,
@@ -900,24 +628,13 @@ function Settings({
         }}
       >
         <h2>桌面外观</h2>
-        <label className="setting-row">
+        <div className="setting-row">
           <span>
-            <strong>窗口不透明度</strong>
-            <small>调整整个窗口与桌面融合的程度</small>
+            <strong>窗口背景</strong>
+            <small>不透明实色背景，保证文字清晰可读</small>
           </span>
-          <span className="range-control">
-            <input
-              aria-label="窗口不透明度"
-              type="range"
-              min="0.65"
-              max="1"
-              step="0.01"
-              value={draft.opacity}
-              onChange={(event) => setDraft({ ...draft, opacity: Number(event.target.value) })}
-            />
-            <output>{Math.round(draft.opacity * 100)}%</output>
-          </span>
-        </label>
+          <span className="connection-badge">实色</span>
+        </div>
         {(
           [
             { key: 'alwaysOnTop', label: '始终置顶', hint: '让任务窗口保持在其他应用上方' },

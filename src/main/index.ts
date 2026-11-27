@@ -1,0 +1,434 @@
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeImage,
+  net,
+  Notification,
+  powerMonitor,
+  protocol,
+  screen,
+  Tray,
+} from 'electron';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join, resolve, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import {
+  preferencesSchema,
+  sourceInputSchema,
+  stateSchema,
+  taskInputSchema,
+  type ViewState,
+} from '../shared/model';
+import { PortalReader, validateSourceUrl } from './portal';
+import { Store } from './store';
+import { reconcile } from './reconcile';
+import { pendingReminders } from './reminders';
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'ddl', privileges: { standard: true, secure: true, supportFetchAPI: true } },
+]);
+if (process.env.DDL_TEST_DATA) app.setPath('userData', resolve(process.env.DDL_TEST_DATA));
+const singleInstance = app.requestSingleInstanceLock();
+if (!singleInstance) app.quit();
+let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let quitting = false;
+let syncing = false;
+let syncTimer: ReturnType<typeof setInterval> | undefined;
+let store: Store;
+const portal = new PortalReader();
+const uuid = z.string().uuid();
+function iconPath(): string {
+  return app.isPackaged
+    ? join(process.resourcesPath, 'icon.png')
+    : join(app.getAppPath(), 'build/icon.png');
+}
+
+function view(): ViewState {
+  const { version, tasks, sources, preferences } = store.state;
+  return { version, tasks, sources, preferences };
+}
+async function persist(): Promise<ViewState> {
+  await store.save();
+  mainWindow?.webContents.send('state:changed', view());
+  return view();
+}
+function showWindow(): void {
+  mainWindow?.show();
+  mainWindow?.focus();
+}
+
+async function synchronize(): Promise<ViewState> {
+  if (syncing) return view();
+  syncing = true;
+  mainWindow?.webContents.send('sync:changed', true);
+  try {
+    for (const source of [...store.state.sources]) {
+      if (!source.enabled) continue;
+      try {
+        const candidates = await portal.read(source);
+        // Source may have been removed while its network request was pending.
+        const current = store.state.sources.find((item) => item.id === source.id);
+        if (!current || current.url !== source.url) continue;
+        const now = new Date().toISOString();
+        reconcile(store.state, current, candidates, now);
+        Object.assign(current, {
+          lastSyncedAt: now,
+          lastError: null,
+          lastCount: candidates.length,
+        });
+      } catch (error) {
+        const current = store.state.sources.find((item) => item.id === source.id);
+        if (current)
+          current.lastError =
+            error instanceof Error ? error.message.slice(0, 1000) : '网页同步失败，请重试。';
+      }
+    }
+    return await persist();
+  } finally {
+    syncing = false;
+    mainWindow?.webContents.send('sync:changed', false);
+  }
+}
+
+function configureSync(): void {
+  if (syncTimer) clearInterval(syncTimer);
+  syncTimer = setInterval(() => {
+    void synchronize().catch(reportBackgroundError);
+  }, store.state.preferences.syncMinutes * 60_000);
+}
+function reportBackgroundError(): void {
+  mainWindow?.webContents.send('state:changed', view());
+  // Never log portal URLs, page content, account details, or session data.
+  console.error('Background operation failed; local data was retained.');
+}
+async function notifyDue(): Promise<void> {
+  if (!Notification.isSupported()) return;
+  const reminders = pendingReminders(store.state, Date.now());
+  for (const { task, key, label } of reminders) {
+    const notification = new Notification({
+      title: `${label} · ${task.title}`,
+      body: task.course || 'DDL Reminder',
+      silent: false,
+    });
+    notification.on('click', showWindow);
+    notification.show();
+    store.state.notificationLedger[key] = new Date().toISOString();
+  }
+  if (reminders.length) await store.save();
+}
+
+function registerIpc(): void {
+  function handle(name: string, handler: (...args: unknown[]) => unknown): void {
+    ipcMain.handle(name, (event, ...args: unknown[]) => {
+      if (
+        event.sender !== mainWindow?.webContents ||
+        event.senderFrame !== mainWindow.webContents.mainFrame
+      )
+        throw new Error('无权访问桌面接口。');
+      return handler(...args);
+    });
+  }
+  handle('state:get', () => view());
+  handle('task:save', async (input, rawId) => {
+    const data = taskInputSchema.parse(input);
+    const now = new Date().toISOString();
+    if (rawId !== undefined) {
+      const task = store.state.tasks.find((item) => item.id === uuid.parse(rawId));
+      if (!task) throw new Error('任务不存在。');
+      Object.assign(task, data, { updatedAt: now });
+    } else {
+      store.state.tasks.push({
+        ...data,
+        id: randomUUID(),
+        completed: false,
+        source: 'manual',
+        sourceId: null,
+        sourceKey: null,
+        sourceUrl: null,
+        evidence: '',
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    return persist();
+  });
+  handle('task:complete', async (rawId, value) => {
+    const task = store.state.tasks.find((item) => item.id === uuid.parse(rawId));
+    if (!task) throw new Error('任务不存在。');
+    task.completed = z.boolean().parse(value);
+    task.updatedAt = new Date().toISOString();
+    return persist();
+  });
+  handle('task:delete', async (rawId) => {
+    store.state.tasks = store.state.tasks.filter((item) => item.id !== uuid.parse(rawId));
+    return persist();
+  });
+  handle('source:save', async (input, rawId) => {
+    const data = sourceInputSchema.parse(input);
+    data.url = validateSourceUrl(data.url);
+    const existing =
+      rawId === undefined
+        ? undefined
+        : store.state.sources.find((item) => item.id === uuid.parse(rawId));
+    if (rawId !== undefined && !existing) throw new Error('网页来源不存在。');
+    if (store.state.sources.some((item) => item.id !== existing?.id && item.url === data.url))
+      throw new Error('这个页面已经添加。');
+    if (existing) Object.assign(existing, data);
+    else
+      store.state.sources.push({
+        ...data,
+        id: randomUUID(),
+        lastSyncedAt: null,
+        lastError: null,
+        lastCount: 0,
+      });
+    return persist();
+  });
+  handle('source:delete', async (rawId) => {
+    const id = uuid.parse(rawId);
+    store.state.sources = store.state.sources.filter((item) => item.id !== id);
+    for (const task of store.state.tasks) if (task.sourceId === id) task.sourceId = null;
+    return persist();
+  });
+  handle('source:open', (rawId) => {
+    const source =
+      rawId === undefined
+        ? undefined
+        : store.state.sources.find((item) => item.id === uuid.parse(rawId));
+    if (rawId !== undefined && !source) throw new Error('网页来源不存在。');
+    return portal.open(source?.url);
+  });
+  handle('source:capture', async () => {
+    const page = await portal.currentPage();
+    if (store.state.sources.some((source) => source.url === page.url))
+      throw new Error('当前页面已经添加。');
+    store.state.sources.push({
+      ...page,
+      course: '',
+      enabled: true,
+      id: randomUUID(),
+      lastSyncedAt: null,
+      lastError: null,
+      lastCount: 0,
+    });
+    return persist();
+  });
+  handle('source:sync', () => synchronize());
+  handle('preferences:set', async (input) => {
+    const preferences = preferencesSchema.parse(input);
+    if (preferences.launchAtLogin !== store.state.preferences.launchAtLogin) {
+      if (!app.isPackaged && preferences.launchAtLogin)
+        throw new Error('开机启动仅在安装版中可用。');
+      app.setLoginItemSettings({ openAtLogin: preferences.launchAtLogin, args: ['--hidden'] });
+    }
+    store.state.preferences = preferences;
+    mainWindow?.setOpacity(preferences.opacity);
+    mainWindow?.setAlwaysOnTop(preferences.alwaysOnTop);
+    configureSync();
+    return persist();
+  });
+  handle('data:export', async () => {
+    const result = await dialog.showSaveDialog({
+      title: '导出任务备份',
+      defaultPath: 'ddl-reminder-backup.json',
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    if (result.canceled || !result.filePath) return false;
+    // Only portable task data; never export cookies, session files or window coordinates.
+    await writeFile(
+      result.filePath,
+      JSON.stringify({ ...view(), notificationLedger: {} }, null, 2),
+      'utf8',
+    );
+    return true;
+  });
+  handle('data:import', async () => {
+    if (syncing) throw new Error('请等待同步结束后再导入备份。');
+    const result = await dialog.showOpenDialog({
+      title: '导入任务备份',
+      properties: ['openFile'],
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    const file = result.filePaths[0];
+    if (result.canceled || !file) return null;
+    const raw = await readFile(file, 'utf8');
+    if (raw.length > 10_000_000) throw new Error('备份文件过大。');
+    const restored = stateSchema.parse(JSON.parse(raw));
+    for (const source of restored.sources) validateSourceUrl(source.url);
+    const confirmation = await dialog.showMessageBox({
+      type: 'question',
+      title: '恢复备份',
+      message: `用备份中的 ${restored.tasks.length} 项任务替换当前列表？`,
+      detail: '当前数据会先保存到本地恢复前备份文件。',
+      buttons: ['取消', '恢复备份'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (confirmation.response !== 1) return null;
+    await writeFile(
+      join(app.getPath('userData'), `before-import-${Date.now()}.json`),
+      JSON.stringify(store.state),
+      'utf8',
+    );
+    store.state.tasks = restored.tasks;
+    store.state.sources = restored.sources;
+    store.state.notificationLedger = {};
+    return persist();
+  });
+  handle('task:source', (rawId) => {
+    const task = store.state.tasks.find((item) => item.id === uuid.parse(rawId));
+    if (!task?.sourceUrl) throw new Error('这个任务没有网页链接。');
+    return portal.open(validateSourceUrl(task.sourceUrl));
+  });
+  handle('window:action', (input) => {
+    const action = z.enum(['hide', 'minimize', 'maximize']).parse(input);
+    if (action === 'hide') mainWindow?.hide();
+    if (action === 'minimize') mainWindow?.minimize();
+    if (action === 'maximize') {
+      if (mainWindow?.isMaximized()) mainWindow.unmaximize();
+      else mainWindow?.maximize();
+    }
+  });
+}
+
+async function createWindow(): Promise<void> {
+  const area = screen.getPrimaryDisplay().workArea;
+  const saved = store.state.bounds;
+  const width = Math.min(Math.max(saved?.width ?? 1040, 380), area.width);
+  const height = Math.min(Math.max(saved?.height ?? 760, 580), area.height);
+  const bounds = {
+    width,
+    height,
+    x: saved?.x ?? area.x + area.width - width - 24,
+    y: saved?.y ?? area.y + Math.max(12, Math.round((area.height - height) / 2)),
+  };
+  const visible = screen
+    .getAllDisplays()
+    .some(
+      ({ workArea }) =>
+        bounds.x + 80 > workArea.x &&
+        bounds.x < workArea.x + workArea.width - 80 &&
+        bounds.y + 50 > workArea.y &&
+        bounds.y < workArea.y + workArea.height - 50,
+    );
+  if (!visible) {
+    bounds.x = area.x + 24;
+    bounds.y = area.y + 24;
+  }
+  mainWindow = new BrowserWindow({
+    ...bounds,
+    minWidth: 380,
+    minHeight: 580,
+    frame: false,
+    transparent: true,
+    roundedCorners: true,
+    backgroundColor: '#00000000',
+    show: false,
+    title: 'DDL Reminder',
+    icon: iconPath(),
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  mainWindow.setOpacity(store.state.preferences.opacity);
+  mainWindow.setAlwaysOnTop(store.state.preferences.alwaysOnTop);
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
+  mainWindow.webContents.session.setPermissionRequestHandler((_web, _permission, callback) =>
+    callback(false),
+  );
+  mainWindow.on('close', (event) => {
+    if (!quitting) {
+      event.preventDefault();
+      mainWindow?.hide();
+    }
+  });
+  let boundsTimer: ReturnType<typeof setTimeout> | undefined;
+  const rememberBounds = () => {
+    if (boundsTimer) clearTimeout(boundsTimer);
+    boundsTimer = setTimeout(() => {
+      if (mainWindow && !mainWindow.isMaximized() && !mainWindow.isMinimized()) {
+        store.state.bounds = mainWindow.getBounds();
+        void store.save().catch(reportBackgroundError);
+      }
+    }, 400);
+  };
+  mainWindow.on('move', rememberBounds);
+  mainWindow.on('resize', rememberBounds);
+  mainWindow.once('ready-to-show', () => {
+    if (!process.argv.includes('--hidden')) showWindow();
+  });
+  if (process.env.ELECTRON_RENDERER_URL && !app.isPackaged)
+    await mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);
+  else await mainWindow.loadURL('ddl://desktop/index.html');
+}
+
+if (singleInstance) {
+  app.on('second-instance', showWindow);
+  app.on('before-quit', () => {
+    quitting = true;
+  });
+  app.on('activate', showWindow);
+  void app
+    .whenReady()
+    .then(async () => {
+      app.setAppUserModelId('cn.swwwwj.ddlreminder');
+      store = new Store(join(app.getPath('userData'), 'state.json'));
+      await store.load();
+      const rendererRoot = resolve(__dirname, '../renderer');
+      protocol.handle('ddl', (request) => {
+        const url = new URL(request.url);
+        const file = resolve(rendererRoot, `.${decodeURIComponent(url.pathname)}`);
+        if (url.hostname !== 'desktop' || !file.startsWith(`${rendererRoot}${sep}`))
+          return new Response('Forbidden', { status: 403 });
+        return net.fetch(pathToFileURL(file).href);
+      });
+      registerIpc();
+      await createWindow();
+      Menu.setApplicationMenu(null);
+      tray = new Tray(nativeImage.createFromPath(iconPath()).resize({ width: 24, height: 24 }));
+      tray.setToolTip('DDL Reminder');
+      tray.setContextMenu(
+        Menu.buildFromTemplate([
+          { label: '显示 DDL Reminder', click: showWindow },
+          {
+            label: '同步网页',
+            click: () => {
+              void synchronize().catch(reportBackgroundError);
+            },
+          },
+          { type: 'separator' },
+          { label: '退出', click: () => app.quit() },
+        ]),
+      );
+      tray.on('double-click', showWindow);
+      configureSync();
+      setInterval(() => {
+        void notifyDue().catch(reportBackgroundError);
+      }, 60_000);
+      powerMonitor.on('resume', () => {
+        void synchronize().catch(reportBackgroundError);
+        void notifyDue().catch(reportBackgroundError);
+      });
+      if (!process.env.DDL_TEST_DATA) {
+        void synchronize().catch(reportBackgroundError);
+        void notifyDue().catch(reportBackgroundError);
+      }
+    })
+    .catch((error: unknown) => {
+      dialog.showErrorBox(
+        'DDL Reminder 无法启动',
+        error instanceof Error ? error.message : '未知错误。',
+      );
+      app.quit();
+    });
+}

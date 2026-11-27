@@ -1,0 +1,16 @@
+node_modules/
+out/
+release/
+coverage/
+artifacts/
+*.log
+.env
+.env.*
+!.env.example
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.tsbuildinfo
+desktop-test-data/

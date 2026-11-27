@@ -1,0 +1,19 @@
+appId: cn.swwwwj.ddlreminder
+productName: DDL Reminder
+directories:
+  output: release
+files:
+  - out/**
+  - package.json
+asar: true
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  artifactName: DDL-Reminder-${version}-${arch}-Setup.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  shortcutName: DDL Reminder

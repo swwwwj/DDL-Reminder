@@ -33,10 +33,17 @@ try {
   let launched = await launch();
   application = launched.instance;
   let page = launched.page;
+  for (const phrase of [
+    '按截止时间、重要程度和预计耗时安排顺序',
+    '计划可以调整，你的节奏由你决定。',
+    '保存在这台电脑上',
+    '你的时间，自有节奏',
+  ])
+    await expect(page.getByText(phrase, { exact: true })).toHaveCount(0);
   await page.screenshot({ path: join(artifacts, 'desktop-empty.png') });
   await page.getByRole('button', { name: '添加任务', exact: true }).first().click();
-  await page.getByLabel('任务名称', { exact: true }).fill('软件工程 · 需求规格说明书');
-  await page.getByLabel('课程 / 分类', { exact: true }).fill('软件工程');
+  await page.getByLabel('任务名称', { exact: true }).fill('示例手动安排');
+  await page.getByLabel('课程 / 分类', { exact: true }).fill('示例课程');
   await page.locator('input[name="dueAt"]').fill(chinaDue);
   await page.getByLabel('重要程度', { exact: true }).selectOption('high');
   await page.getByLabel('预计耗时（小时）', { exact: true }).fill('3');
@@ -45,78 +52,167 @@ try {
     .getByRole('button', { name: /全部任务/ })
     .first()
     .click();
-  await expect(
-    page.getByRole('button', { name: '软件工程 · 需求规格说明书', exact: true }),
-  ).toBeVisible();
-  await page.getByRole('button', { name: '编辑 软件工程 · 需求规格说明书', exact: true }).click();
+  await expect(page.getByRole('button', { name: '示例手动安排', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '编辑 示例手动安排', exact: true }).click();
   await page.getByLabel('备注', { exact: true }).fill('提交前核对课程要求');
   await page.getByRole('button', { name: '保存任务', exact: true }).click();
 
-  // Exercise the actual remote reader against deterministic, local HTTPS responses.
-  // No school account or external request is used in this test.
-  const fixture = `<!doctype html><html><head><meta charset="utf-8"><title>软件工程作业</title></head><body><table><tr><td><a href="https://cslabcg.whu.edu.cn/test/task.jsp?id=1">实验报告 · 迭代计划</a></td><td>截止时间：${chinaDue.replace('T', ' ')}</td></tr><tr><td><a href="https://cslabcg.whu.edu.cn/test/task.jsp?id=2">课程论文 · 选题</a></td><td>截止日期：下周五</td></tr></table></body></html>`;
-  await application.evaluate(async ({ session }, html) => {
-    await session
-      .fromPartition('persist:whu-portal')
-      .protocol.handle(
-        'https',
-        () => new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } }),
-      );
-  }, fixture);
+  // Controlled account with two courses, a future unopened assignment, an expired
+  // assignment with a misleading countdown, and an ambiguous date. No real account.
+  await application.evaluate(
+    async ({ session }, future) => {
+      const portal = session.fromPartition('persist:whu-portal');
+      await portal.cookies.set({
+        url: 'https://cslabcg.whu.edu.cn',
+        name: 'ddl-test-session',
+        value: 'fixture-session',
+        httpOnly: true,
+        secure: true,
+      });
+      let course = '101';
+      const courses =
+        '<a href="/courselist.jsp?courseID=101">示例课程甲</a><a href="/courselist.jsp?courseID=202">示例课程乙</a>';
+      const menu =
+        '<div class="dropdown-item-course" value="101">示例课程甲</div><div class="dropdown-item-course" value="202">示例课程乙</div>';
+      const period = '作业时间：2026-01-01 00:00:00 至 ' + future;
+      const past = '作业时间：2020-01-01 00:00:00 至 2020-02-01 23:59:00';
+      const title = (id) =>
+        ({
+          1: '示例自动作业',
+          2: '示例过期作业',
+          3: '示例未开放作业',
+          4: '示例日期不明',
+          6: '示例已提交作业',
+        })[id];
+      const submissionTable = (id) =>
+        '<table class="table"><thead><tr><th>题目</th><th>提交/评阅状态</th></tr></thead><tbody>' +
+        (id === '6'
+          ? Array(9).fill('初次提交时间: 2026-11-18 09:16:51')
+          : id === '1'
+            ? ['初次提交时间: 2026-11-18 09:16:51', '未提交']
+            : ['未提交']
+        )
+          .map((status, i) => '<tr><td>示例题目' + i + '</td><td>' + status + '</td></tr>')
+          .join('') +
+        '</tbody></table>';
+      const detail = (id) =>
+        '<div class="shadow-sm"><h4>' +
+        title(id) +
+        '</h4><p>' +
+        (id === '2' ? past : id === '4' ? '截止时间：下周五' : period) +
+        '</p></div>' +
+        submissionTable(id);
+      const links = ['1', '2', '3', '4', '6']
+        .map(
+          (id) =>
+            '<a class="list-group-item" href="/assignment/index.jsp?courseID=101&assignID=' +
+            id +
+            '">' +
+            title(id) +
+            '</a>',
+        )
+        .join('');
+      const card = (name, time, href) =>
+        '<div class="main-zy"><p class="main-title">' +
+        name +
+        '</p><div class="main-time">' +
+        time +
+        '</div><div class="main-time-s">三天后截止</div><a href="' +
+        href +
+        '">进入</a></div>';
+      await portal.protocol.handle('https', (request) => {
+        const url = new URL(request.url);
+        let html = '';
+        if (url.pathname === '/') html = '<a href="/courselist.jsp?courseID=0">登录示例账号</a>';
+        else if (url.pathname === '/courselist.jsp') {
+          if (url.searchParams.get('courseID') === '0') html = courses;
+          else {
+            course = url.searchParams.get('courseID');
+            html =
+              menu +
+              (course === '101'
+                ? '<a href="/includes/redirect.jsp?tab=-2">在线作业</a><script>$("#x").load("assignment/mainActiveAssigns.jsp");</script>'
+                : '<a href="/includes/redirect.jsp?tab=-7">云实验</a><script>$("#x").load("exp/mainActiveEXPs.jsp");</script>');
+          }
+        } else if (url.pathname === '/assignment/mainActiveAssigns.jsp')
+          html =
+            card('示例自动作业', period, 'assignment/index.jsp?assignID=1') +
+            card('示例过期作业', past, 'assignment/index.jsp?assignID=2') +
+            card('示例已提交作业', period, 'assignment/index.jsp?assignID=6');
+        else if (url.pathname === '/exp/mainActiveEXPs.jsp')
+          html = card('示例云实验', period, 'exp/index.jsp?assignID=5');
+        else if (url.pathname === '/includes/redirect.jsp')
+          html =
+            course === '101'
+              ? links + detail('1')
+              : '<div class="shadow-sm"><h4>示例云实验</h4><p>' +
+                period +
+                '</p></div><a class="list-group-item" href="/exp/index.jsp?courseID=202&assignID=5">示例云实验</a>';
+        else if (url.pathname === '/assignment/index.jsp')
+          html = links + detail(url.searchParams.get('assignID'));
+        return new Response(
+          '<!doctype html><html><head><meta charset="utf-8"><title>示例希冀账号</title></head><body>' +
+            html +
+            '</body></html>',
+          { headers: { 'content-type': 'text/html; charset=utf-8' } },
+        );
+      });
+    },
+    chinaDue.replace('T', ' ') + ':00',
+  );
   await page.getByRole('button', { name: '网页连接', exact: true }).click();
-  await page.getByRole('button', { name: '填写页面地址', exact: true }).click();
-  await page.getByLabel('页面名称', { exact: true }).fill('软件工程 · 作业列表');
-  await page
-    .getByLabel('网页地址', { exact: true })
-    .fill('https://cslabcg.whu.edu.cn/test/list.jsp');
-  await page.getByLabel('所属课程', { exact: true }).fill('软件工程');
-  await page.getByRole('button', { name: '保存网页', exact: true }).click();
-  await page.getByRole('button', { name: '立即同步', exact: true }).click();
-  await expect(page.getByText('已识别 2 项', { exact: false })).toBeVisible({ timeout: 35_000 });
-  await expect(page.getByRole('button', { name: '立即同步', exact: true })).toBeEnabled();
-  const tableFixture = fixture
-    .replace('<table>', '<table><thead><tr><th>任务</th><th>截止时间</th></tr></thead>')
-    .replace('截止时间：', '')
-    .replace('截止日期：', '');
-  await application.evaluate(async ({ session }, html) => {
-    const protocol = session.fromPartition('persist:whu-portal').protocol;
-    protocol.unhandle('https');
-    await protocol.handle(
-      'https',
-      () => new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } }),
-    );
-  }, tableFixture);
-  await page.getByRole('button', { name: '立即同步', exact: true }).click();
-  await expect(page.getByRole('button', { name: '立即同步', exact: true })).toBeEnabled({
-    timeout: 35_000,
-  });
-  await expect(page.getByText('同步完成', { exact: true })).toBeVisible({ timeout: 35_000 });
-  const state = await page.evaluate(() => window.desktop.getState());
-  expect(state.tasks).toHaveLength(3);
-  expect(state.tasks.find((task) => task.title === '课程论文 · 选题').dueAt).toBeNull();
-  await page.getByRole('button', { name: /全部任务/ }).click();
-  await expect(
-    page.getByRole('button', { name: '实验报告 · 迭代计划', exact: true }),
-  ).toBeVisible();
-  await page.getByText('同步完成', { exact: true }).click();
-  await page.screenshot({ path: join(artifacts, 'desktop-tasks.png') });
-  await page.getByRole('button', { name: '完成 软件工程 · 需求规格说明书', exact: true }).click();
-  await page
-    .getByRole('button', { name: /已完成/ })
-    .first()
-    .click();
-  await expect(
-    page.getByRole('button', { name: '软件工程 · 需求规格说明书', exact: true }),
-  ).toBeVisible();
-
-  // Validate that remote windows receive no desktop bridge.
   const remotePromise = application.waitForEvent('window');
-  await page.evaluate(() => window.desktop.openSource());
+  await page.getByRole('button', { name: '登录希冀账号', exact: true }).click();
   const remote = await remotePromise;
   await remote.waitForLoadState();
   expect(await remote.evaluate(() => typeof window.desktop)).toBe('undefined');
   expect(await remote.evaluate(() => typeof window.require)).toBe('undefined');
-  await remote.close();
+  await remote.getByRole('link', { name: '登录示例账号' }).click();
+  await expect.poll(() => remote.isClosed()).toBe(true);
+  await expect
+    .poll(async () => (await page.evaluate(() => window.desktop.getState())).sources[0]?.lastCount)
+    .toBe(3);
+  await expect(page.getByRole('button', { name: '立即同步所有课程' })).toBeEnabled();
+  await page.getByRole('button', { name: '立即同步所有课程' }).click();
+  await expect(page.getByRole('button', { name: '立即同步所有课程' })).toBeEnabled();
+  const state = await page.evaluate(() => window.desktop.getState());
+  expect(state.sources[0]).toMatchObject({
+    courseCount: 2,
+    lastCount: 3,
+    expiredCount: 1,
+    unknownCount: 1,
+    submittedCount: 1,
+  });
+  expect(state.tasks).toHaveLength(5);
+  expect(state.tasks.filter((task) => task.completed)).toHaveLength(0);
+  expect(
+    state.tasks
+      .filter((task) => task.source === 'web')
+      .every((task) => task.course && Date.parse(task.dueAt) > Date.now()),
+  ).toBe(true);
+  await page
+    .getByRole('button', { name: /全部任务/ })
+    .first()
+    .click();
+  await expect(page.getByRole('button', { name: '示例未开放作业', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '示例过期作业', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '示例已提交作业', exact: true })).toHaveCount(0);
+  const status = page.getByRole('status').filter({ hasText: '部分课程需要检查' });
+  if (await status.count()) await status.click();
+  await page.screenshot({ path: join(artifacts, 'desktop-tasks.png') });
+  await page.getByRole('button', { name: '完成 示例手动安排', exact: true }).click();
+  const checkedAt = (await page.evaluate(() => window.desktop.getState())).tasks.find(
+    (task) => task.source === 'manual',
+  ).completedAt;
+  await page.evaluate(() => window.desktop.sync());
+  const afterSync = await page.evaluate(() => window.desktop.getState());
+  expect(afterSync.tasks.filter((task) => task.completed)).toHaveLength(1);
+  expect(afterSync.tasks.find((task) => task.source === 'manual').completedAt).toBe(checkedAt);
+  await page
+    .getByRole('button', { name: /已完成/ })
+    .first()
+    .click();
+  await expect(page.getByRole('button', { name: '示例手动安排', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '偏好设置', exact: true }).click();
   await page.getByLabel('始终置顶', { exact: false }).check();
   await page.getByRole('button', { name: '保存设置', exact: true }).click();
@@ -142,12 +238,22 @@ try {
   application = launched.instance;
   page = launched.page;
   const restored = await page.evaluate(() => window.desktop.getState());
-  expect(restored.tasks).toHaveLength(3);
+  expect(restored.tasks).toHaveLength(5);
   expect(restored.tasks.find((task) => task.source === 'manual')).toMatchObject({
     completed: true,
     notes: '提交前核对课程要求',
   });
   expect(restored.preferences.alwaysOnTop).toBe(true);
+  expect(restored.preferences.opacity).toBe(1);
+  const cookieRestored = await application.evaluate(async ({ session }) => {
+    const cookies = await session
+      .fromPartition('persist:whu-portal')
+      .cookies.get({ name: 'ddl-test-session' });
+    return cookies.some((cookie) => cookie.value === 'fixture-session');
+  });
+  expect(cookieRestored).toBe(true);
+  const vault = await readFile(join(profile, 'portal-session.bin'));
+  expect(vault.includes(Buffer.from('fixture-session'))).toBe(false);
   expect(errors).toEqual([]);
   const disk = JSON.parse(await readFile(join(profile, 'state.json'), 'utf8'));
   expect(disk.version).toBe(1);
@@ -158,7 +264,13 @@ try {
         passed: true,
         checks: [
           'manual-create-edit-complete',
+          'account-wide-course-traversal',
+          'future-unopened-assignment',
+          'expired-and-ambiguous-exclusion',
           'web-import-idempotency',
+          'encrypted-session-restart',
+          'submitted-assignment-exclusion',
+          'manual-completion-stable-across-sync',
           'ambiguous-date-review',
           'remote-process-isolation',
           'preferences',

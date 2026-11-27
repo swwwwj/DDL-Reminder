@@ -45,10 +45,33 @@ function task(overrides: Partial<Task> = {}): Task {
     evidence: '',
     createdAt: now,
     updatedAt: now,
+    archived: false,
+    submissionStatus: 'unknown',
+    submissionCheckedAt: null,
+    completedAt: null,
     ...overrides,
   };
 }
 describe('portal deadline extraction', () => {
+  it.each([' - ', ' 至 '])('uses the end of an assignment period (%s)', (separator) => {
+    expect(parseDeadline(`作业时间：2026-11-20 08:00:00${separator}2026-12-19 23:59:00`)).toBe(
+      '2026-12-19T15:59:00.000Z',
+    );
+  });
+  it('does not borrow a later date when the deadline is ambiguous', () => {
+    expect(parseDeadline('截止时间：下周五\n创建时间：2026-12-01 08:00')).toBeNull();
+  });
+  it('rejects a whole page masquerading as an assignment', () => {
+    expect(
+      parseSnapshot(
+        {
+          ...snapshot,
+          rows: [{ ...snapshot.rows[0]!, title: '武汉大学计算机学院专业课一体化平台' }],
+        },
+        '',
+      ),
+    ).toEqual([]);
+  });
   it('uses the deadline rather than the start time and applies UTC+8', () => {
     expect(parseSnapshot(snapshot, source.course)[0]?.dueAt).toBe('2026-11-30T15:59:00.000Z');
   });

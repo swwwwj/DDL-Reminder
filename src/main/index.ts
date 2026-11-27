@@ -19,12 +19,12 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
   preferencesSchema,
-  sourceInputSchema,
   stateSchema,
   taskInputSchema,
   type ViewState,
+  type Source,
 } from '../shared/model';
-import { PortalReader, validateSourceUrl } from './portal';
+import { PORTAL, PortalReader, validateSourceUrl } from './portal';
 import { Store } from './store';
 import { reconcile } from './reconcile';
 import { pendingReminders } from './reminders';
@@ -51,7 +51,7 @@ function iconPath(): string {
 
 function view(): ViewState {
   const { version, tasks, sources, preferences } = store.state;
-  return { version, tasks, sources, preferences };
+  return { version, tasks, sources, preferences, testMode: !!process.env.DDL_TEST_DATA };
 }
 async function persist(): Promise<ViewState> {
   await store.save();
@@ -63,32 +63,67 @@ function showWindow(): void {
   mainWindow?.focus();
 }
 
+function accountSource(): Source {
+  let source = store.state.sources[0];
+  if (!source)
+    source = {
+      id: randomUUID(),
+      name: '武汉大学希冀账号',
+      url: PORTAL,
+      course: '',
+      enabled: true,
+      lastSyncedAt: null,
+      lastError: null,
+      lastCount: 0,
+    };
+  if (source.url !== PORTAL) {
+    source.lastSyncedAt = null;
+    source.lastCount = 0;
+    source.courseCount = 0;
+    source.expiredCount = 0;
+    source.unknownCount = 0;
+    source.lastError = null;
+  }
+  source.name = '武汉大学希冀账号';
+  source.url = PORTAL;
+  source.course = '';
+  source.enabled = true;
+  store.state.sources = [source];
+  return source;
+}
+
 async function synchronize(): Promise<ViewState> {
   if (syncing) return view();
   syncing = true;
+  const source = accountSource();
   mainWindow?.webContents.send('sync:changed', true);
   try {
-    for (const source of [...store.state.sources]) {
-      if (!source.enabled) continue;
-      try {
-        const candidates = await portal.read(source);
-        // Source may have been removed while its network request was pending.
-        const current = store.state.sources.find((item) => item.id === source.id);
-        if (!current || current.url !== source.url) continue;
-        const now = new Date().toISOString();
-        reconcile(store.state, current, candidates, now);
-        Object.assign(current, {
-          lastSyncedAt: now,
-          lastError: null,
-          lastCount: candidates.length,
-        });
-      } catch (error) {
-        const current = store.state.sources.find((item) => item.id === source.id);
-        if (current)
-          current.lastError =
-            error instanceof Error ? error.message.slice(0, 1000) : '网页同步失败，请重试。';
-      }
+    const result = await portal.readAccount((value) =>
+      mainWindow?.webContents.send('sync:progress', value),
+    );
+    const now = new Date().toISOString();
+    if (!result.failures.length) {
+      for (const task of store.state.tasks) if (task.source === 'web') task.archived = true;
     }
+    reconcile(store.state, source, result.candidates, now);
+    Object.assign(source, {
+      lastSyncedAt: now,
+      lastCount: result.candidates.filter((item) => item.submissionStatus !== 'submitted').length,
+      submittedCount: result.candidates.filter((item) => item.submissionStatus === 'submitted')
+        .length,
+      courseCount: result.courseCount,
+      expiredCount: result.expiredCount,
+      unknownCount: result.unknownCount,
+      lastError: result.failures.length
+        ? `部分同步：${result.failures.join('、')}读取失败，未标记为完整同步。`
+        : result.unknownCount
+          ? `${result.unknownCount} 项截止时间无法确认，未加入待办。`
+          : null,
+    });
+    return await persist();
+  } catch (error) {
+    source.lastError =
+      error instanceof Error ? error.message.slice(0, 1000) : '账号同步失败，请重试。';
     return await persist();
   } finally {
     syncing = false;
@@ -154,6 +189,10 @@ function registerIpc(): void {
         evidence: '',
         createdAt: now,
         updatedAt: now,
+        archived: false,
+        submissionStatus: 'unknown',
+        submissionCheckedAt: null,
+        completedAt: null,
       });
     }
     return persist();
@@ -161,74 +200,35 @@ function registerIpc(): void {
   handle('task:complete', async (rawId, value) => {
     const task = store.state.tasks.find((item) => item.id === uuid.parse(rawId));
     if (!task) throw new Error('任务不存在。');
-    task.completed = z.boolean().parse(value);
-    task.updatedAt = new Date().toISOString();
+    const completed = z.boolean().parse(value);
+    if (task.completed !== completed) {
+      task.completed = completed;
+      task.completedAt = completed ? new Date().toISOString() : null;
+      task.updatedAt = new Date().toISOString();
+    }
     return persist();
   });
   handle('task:delete', async (rawId) => {
     store.state.tasks = store.state.tasks.filter((item) => item.id !== uuid.parse(rawId));
     return persist();
   });
-  handle('source:save', async (input, rawId) => {
-    const data = sourceInputSchema.parse(input);
-    data.url = validateSourceUrl(data.url);
-    const existing =
-      rawId === undefined
-        ? undefined
-        : store.state.sources.find((item) => item.id === uuid.parse(rawId));
-    if (rawId !== undefined && !existing) throw new Error('网页来源不存在。');
-    if (store.state.sources.some((item) => item.id !== existing?.id && item.url === data.url))
-      throw new Error('这个页面已经添加。');
-    if (existing) Object.assign(existing, data);
-    else
-      store.state.sources.push({
-        ...data,
-        id: randomUUID(),
-        lastSyncedAt: null,
-        lastError: null,
-        lastCount: 0,
-      });
-    return persist();
-  });
-  handle('source:delete', async (rawId) => {
-    const id = uuid.parse(rawId);
-    store.state.sources = store.state.sources.filter((item) => item.id !== id);
-    for (const task of store.state.tasks) if (task.sourceId === id) task.sourceId = null;
-    return persist();
-  });
-  handle('source:open', (rawId) => {
-    const source =
-      rawId === undefined
-        ? undefined
-        : store.state.sources.find((item) => item.id === uuid.parse(rawId));
-    if (rawId !== undefined && !source) throw new Error('网页来源不存在。');
-    return portal.open(source?.url);
-  });
-  handle('source:capture', async () => {
-    const page = await portal.currentPage();
-    if (store.state.sources.some((source) => source.url === page.url))
-      throw new Error('当前页面已经添加。');
-    store.state.sources.push({
-      ...page,
-      course: '',
-      enabled: true,
-      id: randomUUID(),
-      lastSyncedAt: null,
-      lastError: null,
-      lastCount: 0,
-    });
-    return persist();
+  handle('source:open', async () => {
+    if (syncing) throw new Error('正在后台读取课程，请等待同步完成。');
+    accountSource();
+    await persist();
+    return portal.open();
   });
   handle('source:sync', () => synchronize());
   handle('preferences:set', async (input) => {
     const preferences = preferencesSchema.parse(input);
+    preferences.opacity = 1;
     if (preferences.launchAtLogin !== store.state.preferences.launchAtLogin) {
       if (!app.isPackaged && preferences.launchAtLogin)
         throw new Error('开机启动仅在安装版中可用。');
       app.setLoginItemSettings({ openAtLogin: preferences.launchAtLogin, args: ['--hidden'] });
     }
     store.state.preferences = preferences;
-    mainWindow?.setOpacity(preferences.opacity);
+    mainWindow?.setOpacity(1);
     mainWindow?.setAlwaysOnTop(preferences.alwaysOnTop);
     configureSync();
     return persist();
@@ -282,6 +282,7 @@ function registerIpc(): void {
     return persist();
   });
   handle('task:source', (rawId) => {
+    if (syncing) throw new Error('正在后台读取课程，请等待同步完成。');
     const task = store.state.tasks.find((item) => item.id === uuid.parse(rawId));
     if (!task?.sourceUrl) throw new Error('这个任务没有网页链接。');
     return portal.open(validateSourceUrl(task.sourceUrl));
@@ -326,9 +327,9 @@ async function createWindow(): Promise<void> {
     minWidth: 380,
     minHeight: 580,
     frame: false,
-    transparent: true,
+    transparent: false,
     roundedCorners: true,
-    backgroundColor: '#00000000',
+    backgroundColor: '#f9f8fc',
     show: false,
     title: 'DDL Reminder',
     icon: iconPath(),
@@ -339,7 +340,7 @@ async function createWindow(): Promise<void> {
       sandbox: true,
     },
   });
-  mainWindow.setOpacity(store.state.preferences.opacity);
+  mainWindow.setOpacity(1);
   mainWindow.setAlwaysOnTop(store.state.preferences.alwaysOnTop);
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
@@ -374,8 +375,14 @@ async function createWindow(): Promise<void> {
 
 if (singleInstance) {
   app.on('second-instance', showWindow);
-  app.on('before-quit', () => {
+  app.on('before-quit', (event) => {
+    if (quitting) return;
+    event.preventDefault();
     quitting = true;
+    void portal
+      .flush()
+      .catch(reportBackgroundError)
+      .finally(() => app.quit());
   });
   app.on('activate', showWindow);
   void app
@@ -384,6 +391,11 @@ if (singleInstance) {
       app.setAppUserModelId('cn.swwwwj.ddlreminder');
       store = new Store(join(app.getPath('userData'), 'state.json'));
       await store.load();
+      store.state.preferences.opacity = 1;
+      await store.save();
+      await portal.initialize(() => {
+        void synchronize().catch(reportBackgroundError);
+      });
       const rendererRoot = resolve(__dirname, '../renderer');
       protocol.handle('ddl', (request) => {
         const url = new URL(request.url);
@@ -412,6 +424,10 @@ if (singleInstance) {
       );
       tray.on('double-click', showWindow);
       configureSync();
+      setInterval(() => {
+        if (store.state.sources[0]?.lastSyncedAt)
+          void portal.keepAlive().catch(reportBackgroundError);
+      }, 8 * 60_000);
       setInterval(() => {
         void notifyDue().catch(reportBackgroundError);
       }, 60_000);

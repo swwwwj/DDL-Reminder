@@ -18,6 +18,10 @@ export const taskSchema = taskInputSchema.extend({
   evidence: z.string().max(4000),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
+  archived: z.boolean().default(false),
+  submissionStatus: z.enum(['unknown', 'not-submitted', 'partial', 'submitted']).default('unknown'),
+  submissionCheckedAt: z.string().datetime().nullable().default(null),
+  completedAt: z.string().datetime().nullable().default(null),
 });
 export const httpsUrlSchema = z
   .string()
@@ -38,6 +42,10 @@ export const sourceSchema = sourceInputSchema.extend({
   lastSyncedAt: z.string().datetime().nullable(),
   lastError: z.string().max(1000).nullable(),
   lastCount: z.number().int().min(0),
+  courseCount: z.number().int().min(0).optional(),
+  expiredCount: z.number().int().min(0).optional(),
+  unknownCount: z.number().int().min(0).optional(),
+  submittedCount: z.number().int().min(0).optional(),
 });
 export const preferencesSchema = z.object({
   opacity: z.number().min(0.65).max(1),
@@ -58,11 +66,12 @@ export const stateSchema = z.object({
 });
 export type TaskInput = z.infer<typeof taskInputSchema>;
 export type Task = z.infer<typeof taskSchema>;
+export type SubmissionStatus = Task['submissionStatus'];
 export type SourceInput = z.infer<typeof sourceInputSchema>;
 export type Source = z.infer<typeof sourceSchema>;
 export type Preferences = z.infer<typeof preferencesSchema>;
 export type AppState = z.infer<typeof stateSchema>;
-export type ViewState = Omit<AppState, 'notificationLedger' | 'bounds'>;
+export type ViewState = Omit<AppState, 'notificationLedger' | 'bounds'> & { testMode: boolean };
 export interface Candidate {
   key: string;
   title: string;
@@ -70,22 +79,29 @@ export interface Candidate {
   dueAt: string | null;
   evidence: string;
   url: string;
+  submissionStatus?: SubmissionStatus;
+}
+export interface PortalCourse {
+  id: string;
+  name: string;
+}
+export interface SyncProgress {
+  completed: number;
+  total: number;
+  course: string;
 }
 export interface PageSnapshot {
   title: string;
   url: string;
   loginRequired: boolean;
-  rows: { text: string; title: string; url: string }[];
+  rows: { text: string; title: string; url: string; submissionStatus?: SubmissionStatus }[];
 }
 export interface DesktopApi {
   getState(): Promise<ViewState>;
   saveTask(input: TaskInput, id?: string): Promise<ViewState>;
   completeTask(id: string, completed: boolean): Promise<ViewState>;
   deleteTask(id: string): Promise<ViewState>;
-  saveSource(input: SourceInput, id?: string): Promise<ViewState>;
-  deleteSource(id: string): Promise<ViewState>;
   openSource(id?: string): Promise<void>;
-  captureSource(): Promise<ViewState>;
   sync(): Promise<ViewState>;
   setPreferences(input: Preferences): Promise<ViewState>;
   exportData(): Promise<boolean>;
@@ -94,6 +110,7 @@ export interface DesktopApi {
   windowAction(action: 'hide' | 'minimize' | 'maximize'): Promise<void>;
   onState(listener: (state: ViewState) => void): () => void;
   onSync(listener: (syncing: boolean) => void): () => void;
+  onProgress(listener: (progress: SyncProgress) => void): () => void;
 }
 export function initialState(): AppState {
   return {
@@ -101,7 +118,7 @@ export function initialState(): AppState {
     tasks: [],
     sources: [],
     preferences: {
-      opacity: 0.94,
+      opacity: 1,
       alwaysOnTop: false,
       launchAtLogin: false,
       notifications: true,

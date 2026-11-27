@@ -1,6 +1,15 @@
-import { BrowserWindow, session } from 'electron';
-import { sourceInputSchema, type Candidate, type PageSnapshot, type Source } from '../shared/model';
-import { collectPage, parseSnapshot } from './parser';
+import { app, BrowserWindow, session } from 'electron';
+import { join } from 'node:path';
+import {
+  sourceInputSchema,
+  type Candidate,
+  type PortalCourse,
+  type SyncProgress,
+} from '../shared/model';
+import { parseSnapshot } from './parser';
+import { discoverCourses, scanCourse } from './account-scan';
+import { SessionVault } from './session-vault';
+import { classifySubmissionRows } from '../shared/submission';
 
 export const PORTAL = 'https://cslabcg.whu.edu.cn/';
 const PORTAL_HOST = new URL(PORTAL).hostname;
@@ -64,12 +73,44 @@ function createPortalWindow(visible: boolean): BrowserWindow {
   win.webContents.on('will-redirect', (event, url) => {
     if (!isAllowedNavigation(url)) event.preventDefault();
   });
-  win.webContents.session.on('will-download', (event) => event.preventDefault());
+  if (!portalSession.listenerCount('will-download'))
+    portalSession.on('will-download', (event) => event.preventDefault());
   return win;
+}
+
+export interface AccountResult {
+  candidates: Candidate[];
+  courseCount: number;
+  expiredCount: number;
+  unknownCount: number;
+  failures: string[];
 }
 
 export class PortalReader {
   private loginWindow: BrowserWindow | null = null;
+  private serviceWindow: BrowserWindow | null = null;
+  private vault: SessionVault | null = null;
+  private onAuthenticated: (() => void) | undefined;
+
+  async initialize(onAuthenticated: () => void): Promise<void> {
+    this.onAuthenticated = onAuthenticated;
+    this.vault = new SessionVault(join(app.getPath('userData'), 'portal-session.bin'));
+    await this.vault.restore(session.fromPartition('persist:whu-portal'));
+  }
+
+  async flush(): Promise<void> {
+    if (this.vault) await this.vault.save(session.fromPartition('persist:whu-portal'));
+  }
+
+  async keepAlive(): Promise<void> {
+    if (!this.serviceWindow || this.serviceWindow.isDestroyed()) return;
+    await this.serviceWindow.webContents.executeJavaScriptInIsolatedWorld(999, [
+      {
+        code: "fetch('/includes/stayalive_do.jsp', { method: 'POST', credentials: 'include', signal: AbortSignal.timeout(15000) }).then(response => response.ok)",
+      },
+    ]);
+    await this.flush();
+  }
 
   async open(url = PORTAL): Promise<void> {
     if (!isAllowedNavigation(url)) throw new Error('不支持的网页地址。');
@@ -79,58 +120,72 @@ export class PortalReader {
       await this.loginWindow.loadURL(url);
       return;
     }
-    this.loginWindow = createPortalWindow(true);
-    this.loginWindow.on('closed', () => {
+    const win = createPortalWindow(true);
+    this.loginWindow = win;
+    win.on('closed', () => {
       this.loginWindow = null;
     });
-    await this.loginWindow.loadURL(url);
-  }
-
-  async currentPage(): Promise<{ name: string; url: string }> {
-    if (!this.loginWindow || this.loginWindow.isDestroyed())
-      throw new Error('请先打开希冀窗口并进入自己的作业列表。');
-    const url = validateSourceUrl(this.loginWindow.webContents.getURL());
-    const snapshot = await this.snapshot(this.loginWindow);
-    if (snapshot.loginRequired) throw new Error('请先在希冀窗口完成登录。');
-    return { name: snapshot.title.slice(0, 100) || '希冀作业', url };
-  }
-
-  private async snapshot(win: BrowserWindow): Promise<PageSnapshot> {
-    return win.webContents.executeJavaScriptInIsolatedWorld(999, [
-      { code: `(${collectPage.toString()})()` },
-    ]);
-  }
-
-  async read(source: Source): Promise<Candidate[]> {
-    validateSourceUrl(source.url);
-    const win = createPortalWindow(false);
-    win.webContents.setBackgroundThrottling(false);
-    try {
-      // loadURL is bounded independently of the portal's own network timeout.
-      await Promise.race([
-        win.loadURL(source.url),
-        new Promise<never>((_resolve, reject) => {
-          const timer = setTimeout(
-            () => reject(new Error('网页加载超时，请检查网络后重试。')),
-            25_000,
-          );
-          timer.unref();
-          win.once('closed', () => clearTimeout(timer));
-        }),
-      ]);
-      if (new URL(win.webContents.getURL()).hostname !== PORTAL_HOST)
-        throw new Error('登录已失效，请重新登录希冀。');
-      // Allow dynamically populated lists to settle, without interacting with the site.
-      await new Promise((resolve) => setTimeout(resolve, 1200));
-      const snapshot = await this.snapshot(win);
-      const candidates = parseSnapshot(snapshot, source.course);
-      if (!candidates.length)
-        throw new Error(
-          '本页未识别到任务。请确认已登录，并添加包含截止时间的作业列表或详情页。现有任务已保留。',
+    let completed = false;
+    win.webContents.on('did-finish-load', () => {
+      void (async () => {
+        if (
+          completed ||
+          win.isDestroyed() ||
+          new URL(win.webContents.getURL()).hostname !== PORTAL_HOST
+        )
+          return;
+        const courses: PortalCourse[] = await win.webContents.executeJavaScriptInIsolatedWorld(
+          999,
+          [{ code: `(${discoverCourses.toString()})()` }],
         );
-      return candidates;
-    } finally {
-      if (!win.isDestroyed()) win.destroy();
+        if (!courses.length || url !== PORTAL) return;
+        completed = true;
+        await this.flush();
+        win.close();
+        this.onAuthenticated?.();
+      })().catch(() => undefined);
+    });
+    await win.loadURL(url);
+  }
+
+  async readAccount(progress: (value: SyncProgress) => void): Promise<AccountResult> {
+    if (!this.serviceWindow || this.serviceWindow.isDestroyed())
+      this.serviceWindow = createPortalWindow(false);
+    const win = this.serviceWindow;
+    win.webContents.setBackgroundThrottling(false);
+    await win.loadURL(`${PORTAL}courselist.jsp?courseID=0`);
+    const courses: PortalCourse[] = await win.webContents.executeJavaScriptInIsolatedWorld(999, [
+      { code: `(${discoverCourses.toString()})()` },
+    ]);
+    if (!courses.length)
+      throw new Error('未检测到已登录的课程列表，请点击“登录希冀账号”完成登录。');
+    const result: AccountResult = {
+      candidates: [],
+      courseCount: courses.length,
+      expiredCount: 0,
+      unknownCount: 0,
+      failures: [],
+    };
+    for (const [index, course] of courses.entries()) {
+      progress({ completed: index, total: courses.length, course: course.name });
+      try {
+        const snapshot = await win.webContents.executeJavaScriptInIsolatedWorld(999, [
+          {
+            code: `(${scanCourse.toString()})(${JSON.stringify(course)}, ${classifySubmissionRows.toString()})`,
+          },
+        ]);
+        for (const candidate of parseSnapshot(snapshot, course.name)) {
+          if (!candidate.dueAt) result.unknownCount++;
+          else if (Date.parse(candidate.dueAt) <= Date.now()) result.expiredCount++;
+          else result.candidates.push(candidate);
+        }
+      } catch (error) {
+        result.failures.push(course.name);
+        if (error instanceof Error && /登录/.test(error.message)) throw error;
+      }
+      progress({ completed: index + 1, total: courses.length, course: course.name });
     }
+    await this.flush();
+    return result;
   }
 }

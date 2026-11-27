@@ -7,7 +7,8 @@ export function pendingReminders(
   if (!state.preferences.notifications) return [];
   const result = [];
   for (const task of state.tasks) {
-    if (task.completed || !task.dueAt) continue;
+    if (task.archived || task.completed || task.submissionStatus === 'submitted' || !task.dueAt)
+      continue;
     const remaining = Date.parse(task.dueAt) - now;
     if (remaining < -24 * 3_600_000 || remaining > 24 * 3_600_000) continue;
     const stage = remaining <= 0 ? 'due' : remaining <= 3_600_000 ? 'hour' : 'day';

@@ -35,7 +35,7 @@ describe('durable local storage', () => {
     await writeFile(file, '{broken');
     const next = new Store(file);
     await next.load();
-    expect(next.state.preferences.opacity).toBe(0.94);
+    expect(next.state.preferences.opacity).toBe(1);
   });
   it('refuses to overwrite corrupt data when no valid backup exists', async () => {
     const { file, store } = await createStore();

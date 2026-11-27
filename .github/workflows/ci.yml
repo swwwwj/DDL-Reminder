@@ -1,0 +1,39 @@
+name: Quality and Windows build
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: node scripts/check-commits.mjs
+      - run: npm audit --omit=dev --audit-level=moderate
+      - run: npm run build
+      - run: npm run test:desktop
+      - run: npx electron-builder --win nsis --x64
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-validation
+          path: |
+            artifacts/*.png
+            artifacts/*result.json
+            release/*.exe
+            release/*.blockmap
+          if-no-files-found: ignore

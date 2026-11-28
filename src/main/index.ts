@@ -28,7 +28,7 @@ import { PORTAL, PortalReader, validateSourceUrl } from './portal';
 import { Store } from './store';
 import { reconcile } from './reconcile';
 import { pendingReminders } from './reminders';
-import { attachToDesktop, detachFromDesktop } from './window-mode';
+import { attachToDesktop, detachFromDesktop, prepareDesktopInput } from './window-mode';
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'ddl', privileges: { standard: true, secure: true, supportFetchAPI: true } },
@@ -42,6 +42,7 @@ let quitting = false;
 let syncing = false;
 let syncTimer: ReturnType<typeof setInterval> | undefined;
 let modeApplying = false;
+let dialogOpen = false;
 let modeQueue: Promise<void> = Promise.resolve();
 let store: Store;
 const portal = new PortalReader();
@@ -109,6 +110,7 @@ function setWindowMode(mode: 'app' | 'desktop'): Promise<ViewState> {
         store.state.bounds = win.getNormalBounds();
         store.state.desktopDisplayId = screen.getDisplayMatching(win.getBounds()).id;
         await attachToDesktop(win, store.state.desktopDisplayId);
+        if (dialogOpen) await prepareDesktopInput(win);
       } else {
         await detachFromDesktop(
           win,
@@ -124,7 +126,7 @@ function setWindowMode(mode: 'app' | 'desktop'): Promise<ViewState> {
         });
       configureTray();
       const state = await persist();
-      if (mode === 'desktop') win.showInactive();
+      if (mode === 'desktop' && !dialogOpen) win.showInactive();
       else showWindow();
       return state;
     } catch {
@@ -148,6 +150,43 @@ function setWindowMode(mode: 'app' | 'desktop'): Promise<ViewState> {
     () => undefined,
     () => undefined,
   );
+  return operation;
+}
+
+function setDialogOpen(open: boolean): Promise<void> {
+  const operation = modeQueue.then(async () => {
+    const win = mainWindow;
+    if (!win || win.isDestroyed()) return;
+    if (store.state.preferences.mode !== 'desktop') {
+      dialogOpen = open;
+      return;
+    }
+    if (dialogOpen === open) return;
+    modeApplying = true;
+    try {
+      if (open) await prepareDesktopInput(win);
+      else {
+        await attachToDesktop(win, store.state.desktopDisplayId);
+        win.showInactive();
+      }
+      dialogOpen = open;
+    } catch {
+      // Keep a usable input window if Explorer has become unavailable mid-dialog.
+      await detachFromDesktop(
+        win,
+        store.state.bounds ?? { x: 40, y: 40, width: 1040, height: 760 },
+        store.state.preferences.alwaysOnTop,
+      );
+      dialogOpen = open;
+      store.state.preferences.mode = 'app';
+      configureTray();
+      await persist();
+      showWindow();
+    } finally {
+      modeApplying = false;
+    }
+  });
+  modeQueue = operation.catch(() => undefined);
   return operation;
 }
 
@@ -345,6 +384,7 @@ function registerIpc(): void {
     return persist();
   });
   handle('window:mode', (value) => setWindowMode(z.enum(['app', 'desktop']).parse(value)));
+  handle('window:dialog', (value) => setDialogOpen(z.boolean().parse(value)));
   handle('data:export', async () => {
     const result = await dialog.showSaveDialog({
       title: '导出任务备份',
@@ -553,6 +593,7 @@ if (singleInstance) {
             mainWindow &&
             !mainWindow.isDestroyed() &&
             store.state.preferences.mode === 'desktop' &&
+            !dialogOpen &&
             !modeApplying
           )
             void attachToDesktop(mainWindow, store.state.desktopDisplayId).catch(

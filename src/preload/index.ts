@@ -10,6 +10,7 @@ const api: DesktopApi = {
   sync: () => ipcRenderer.invoke('source:sync'),
   setPreferences: (input) => ipcRenderer.invoke('preferences:set', input),
   setMode: (mode) => ipcRenderer.invoke('window:mode', mode),
+  setDialogOpen: (open) => ipcRenderer.invoke('window:dialog', open),
   exportData: () => ipcRenderer.invoke('data:export'),
   importData: () => ipcRenderer.invoke('data:import'),
   openTaskSource: (id) => ipcRenderer.invoke('task:source', id),

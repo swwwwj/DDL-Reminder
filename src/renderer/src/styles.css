@@ -1755,7 +1755,7 @@ svg {
 .desktop-widget .form {
   padding: 18px;
 }
-.desktop-widget .form input {
+.desktop-widget .form input:not([type='checkbox']) {
   min-width: 0;
   width: 100%;
 }

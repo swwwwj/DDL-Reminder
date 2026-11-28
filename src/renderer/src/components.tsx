@@ -36,10 +36,31 @@ export function Dialog({
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const [inputError, setInputError] = useState('');
   useEffect(() => {
     const dialog = ref.current;
-    dialog?.showModal();
-    return () => dialog?.close();
+    let active = true;
+    // A child of Explorer cannot reliably receive keyboard/IME focus. Prepare the
+    // native input window before showModal chooses its initial focused control.
+    void window.desktop
+      .setDialogOpen(true)
+      .then(() => {
+        if (active) {
+          dialog?.showModal();
+          dialog?.querySelector<HTMLInputElement>('input[name="title"]')?.focus();
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setInputError('无法准备输入窗口，请切回 App 模式后重试。');
+          dialog?.showModal();
+        }
+      });
+    return () => {
+      active = false;
+      dialog?.close();
+      void window.desktop.setDialogOpen(false).catch(() => undefined);
+    };
   }, []);
   return (
     <dialog
@@ -60,7 +81,13 @@ export function Dialog({
           <X size={18} />
         </IconButton>
       </header>
-      {children}
+      {inputError ? (
+        <p role="alert" className="error-text">
+          {inputError}
+        </p>
+      ) : (
+        children
+      )}
     </dialog>
   );
 }

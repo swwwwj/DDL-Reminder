@@ -6,6 +6,9 @@ import { probeSession } from '../src/main/session-probe.mts';
 
 const root = resolve(import.meta.dirname, '..');
 const packaged = process.argv.includes('--packaged');
+const packageRoot = process.env.DDL_PACKAGE_DIR
+  ? resolve(process.env.DDL_PACKAGE_DIR)
+  : join(root, 'release/win-unpacked');
 const artifacts = join(root, 'artifacts', ...(packaged ? ['packaged'] : []));
 await mkdir(artifacts, { recursive: true });
 const profile = await mkdtemp(join(artifacts, 'smoke-profile-'));
@@ -19,7 +22,7 @@ const chinaDue = new Date(due.getTime() + 8 * 3_600_000).toISOString().slice(0, 
 async function launch(desktop = false) {
   const instance = await electron.launch({
     ...(packaged
-      ? { executablePath: join(root, 'release/win-unpacked/DDL Reminder.exe'), args: [] }
+      ? { executablePath: join(packageRoot, 'DDL Reminder.exe'), args: [] }
       : { args: [root] }),
     cwd: root,
     env,
@@ -244,7 +247,7 @@ try {
     win.getNativeWindowHandle().readBigUInt64LE().toString(),
   );
   const helper = packaged
-    ? join(root, 'release/win-unpacked/resources/desktop-helper/DesktopDock.exe')
+    ? join(packageRoot, 'resources/desktop-helper/DesktopDock.exe')
     : join(root, 'out/native/DesktopDock.exe');
   expect(
     execFileSync(helper, ['probe', handle, String(await application.evaluate(() => process.pid))], {
@@ -265,6 +268,18 @@ try {
   expect(geometry.resizable).toBe(false);
   await page.setViewportSize({ width: 360, height: geometry.bounds.height });
   await page.getByRole('button', { name: '添加任务', exact: true }).click();
+  const nativeParent = async () =>
+    execFileSync(helper, ['probe', handle, String(await application.evaluate(() => process.pid))], {
+      windowsHide: true,
+      encoding: 'utf8',
+    }).trim();
+  await expect.poll(nativeParent).toBe('detached');
+  await expect(page.getByLabel('任务名称', { exact: true })).toBeFocused();
+  expect((await page.locator('.checkbox-label input').boundingBox()).width).toBeLessThan(24);
+  await page.getByRole('button', { name: '取消', exact: true }).click();
+  await expect.poll(nativeParent).toBe('attached');
+  await page.getByRole('button', { name: '添加任务', exact: true }).click();
+  await expect.poll(nativeParent).toBe('detached');
   await expect(page.getByLabel('备注', { exact: true })).toHaveCount(0);
   await expect(page.getByLabel('重要程度', { exact: true })).toHaveCount(0);
   await page.getByLabel('任务名称', { exact: true }).fill('示例即将截止');
@@ -274,6 +289,13 @@ try {
     .fill(new Date(shortDue.getTime() + 8 * 3_600_000).toISOString().slice(0, 16));
   await page.getByRole('button', { name: '保存任务', exact: true }).click();
   await expect(page.locator('.widget-task-title').first()).toHaveText('示例即将截止');
+  await expect.poll(nativeParent).toBe('attached');
+  await page.getByRole('button', { name: '示例即将截止', exact: true }).click();
+  await expect.poll(nativeParent).toBe('detached');
+  await expect(page.getByLabel('任务名称', { exact: true })).toBeFocused();
+  await page.getByLabel('课程 / 分类', { exact: true }).pressSequentially('Keyboard test');
+  await page.getByRole('button', { name: '保存任务', exact: true }).click();
+  await expect.poll(nativeParent).toBe('attached');
   await page.getByText('任务已保存', { exact: true }).click();
   await page.screenshot({ path: join(artifacts, 'desktop-widget.png') });
   const servicePage = application
@@ -388,6 +410,8 @@ try {
           'minimal-desktop-form-and-ordering',
           'live-countdown-and-expiry-without-sync',
           'desktop-mode-restart',
+          'desktop-dialog-native-input-focus-and-restore',
+          'desktop-edit-keyboard-and-checkbox-layout',
           'session-probe-valid-expired-and-offline',
         ],
         rendererErrors: errors,

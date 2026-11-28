@@ -46,6 +46,7 @@ internal static class DesktopDock {
         SetParent(window, IntPtr.Zero);
         SetStyle(window, StyleIndex, new IntPtr((style & ~ChildStyle) | PopupStyle));
         if (GetParent(window) != IntPtr.Zero) throw new InvalidOperationException("Could not detach desktop window.");
+        SetWindowPos(window, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020);
         Console.WriteLine("detached"); return 0;
       }
       if (arguments[0] == "probe") {

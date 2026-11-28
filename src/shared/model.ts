@@ -109,6 +109,7 @@ export interface DesktopApi {
   sync(): Promise<ViewState>;
   setPreferences(input: Preferences): Promise<ViewState>;
   setMode(mode: Preferences['mode']): Promise<ViewState>;
+  setDialogOpen(open: boolean): Promise<void>;
   exportData(): Promise<boolean>;
   importData(): Promise<ViewState | null>;
   openTaskSource(id: string): Promise<void>;

@@ -69,3 +69,17 @@ export async function detachFromDesktop(
   window.setBounds(bounds);
   window.setAlwaysOnTop(alwaysOnTop);
 }
+
+/** Restore a top-level input queue while a form is open, retaining widget geometry. */
+export async function prepareDesktopInput(window: BrowserWindow): Promise<void> {
+  const bounds = window.getBounds();
+  await run(dockHelperPath(), ['detach', handle(window), String(process.pid)], {
+    windowsHide: true,
+    timeout: 5000,
+  });
+  window.setBounds(bounds);
+  window.setFocusable(true);
+  window.show();
+  window.focus();
+  window.webContents.focus();
+}

@@ -10,6 +10,7 @@ import { parseSnapshot } from './parser';
 import { discoverCourses, scanCourse } from './account-scan';
 import { SessionVault } from './session-vault';
 import { classifySubmissionRows } from '../shared/submission';
+import { probeSession } from './session-probe.mjs';
 
 export const PORTAL = 'https://cslabcg.whu.edu.cn/';
 const PORTAL_HOST = new URL(PORTAL).hostname;
@@ -87,6 +88,7 @@ export interface AccountResult {
 }
 
 export class PortalReader {
+  private operations: Promise<unknown> = Promise.resolve();
   private loginWindow: BrowserWindow | null = null;
   private serviceWindow: BrowserWindow | null = null;
   private vault: SessionVault | null = null;
@@ -102,14 +104,33 @@ export class PortalReader {
     if (this.vault) await this.vault.save(session.fromPartition('persist:whu-portal'));
   }
 
-  async keepAlive(): Promise<void> {
-    if (!this.serviceWindow || this.serviceWindow.isDestroyed()) return;
-    await this.serviceWindow.webContents.executeJavaScriptInIsolatedWorld(999, [
-      {
-        code: "fetch('/includes/stayalive_do.jsp', { method: 'POST', credentials: 'include', signal: AbortSignal.timeout(15000) }).then(response => response.ok)",
-      },
-    ]);
-    await this.flush();
+  private exclusive<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.operations.then(operation);
+    this.operations = result.catch(() => undefined);
+    return result;
+  }
+
+  keepAlive(): Promise<'active' | 'expired' | 'offline'> {
+    return this.exclusive(async () => {
+      try {
+        if (!this.serviceWindow || this.serviceWindow.isDestroyed())
+          this.serviceWindow = createPortalWindow(false);
+        const win = this.serviceWindow;
+        win.webContents.setBackgroundThrottling(false);
+        if (new URL(win.webContents.getURL() || 'about:blank').hostname !== PORTAL_HOST)
+          await win.loadURL(`${PORTAL}courselist.jsp?courseID=0`);
+        // A login page can also return HTTP 200. Verify the actual course menu.
+        const active: boolean = await win.webContents.executeJavaScriptInIsolatedWorld(999, [
+          {
+            code: `(${probeSession.toString()})()`,
+          },
+        ]);
+        if (active) await this.flush();
+        return active ? 'active' : 'expired';
+      } catch {
+        return 'offline';
+      }
+    });
   }
 
   async open(url = PORTAL): Promise<void> {
@@ -148,7 +169,11 @@ export class PortalReader {
     await win.loadURL(url);
   }
 
-  async readAccount(progress: (value: SyncProgress) => void): Promise<AccountResult> {
+  readAccount(progress: (value: SyncProgress) => void): Promise<AccountResult> {
+    return this.exclusive(() => this.scanAccount(progress));
+  }
+
+  private async scanAccount(progress: (value: SyncProgress) => void): Promise<AccountResult> {
     if (!this.serviceWindow || this.serviceWindow.isDestroyed())
       this.serviceWindow = createPortalWindow(false);
     const win = this.serviceWindow;

@@ -18,7 +18,7 @@ export function PortalConnection({
     <>
       <section className="page-heading">
         <span className="eyebrow">YOUR COURSES, ONE CLEAR PLAN</span>
-        <h1>登录一次，课程自动归位。</h1>
+        <h1>连接希冀，读取课程待办。</h1>
         <p>后台自动遍历账号中的课程、作业与云实验，只保留尚未截止且尚未提交的事项。</p>
       </section>
       <section className="connect-card">
@@ -29,7 +29,15 @@ export function PortalConnection({
           <h2>武汉大学 · 希冀账号</h2>
           <p>cslabcg.whu.edu.cn</p>
         </div>
-        <span className="connection-badge">{source?.lastSyncedAt ? '已连接' : '等待登录'}</span>
+        <span className="connection-badge">
+          {source?.sessionStatus === 'expired'
+            ? '登录已失效'
+            : source?.sessionStatus === 'offline'
+              ? '网络中断'
+              : source?.sessionStatus === 'active'
+                ? '已连接'
+                : '等待验证'}
+        </span>
       </section>
       <div className="source-buttons account-buttons">
         <button className="button primary" disabled={syncing} onClick={onLogin}>
@@ -44,6 +52,16 @@ export function PortalConnection({
       <p className="notice">
         在学校网页完成登录即可，无需进入任何课程。登录窗口会自动关闭，应用仍会在后台定时读取。关闭主窗口会驻留托盘；彻底退出后不再同步。登录失效时只需重新登录。
       </p>
+      {source?.sessionStatus === 'expired' && (
+        <p className="source-error" role="alert">
+          学校会话已失效，请重新登录。现有任务与手动完成记录会保留。
+        </p>
+      )}
+      {source?.sessionStatus === 'offline' && (
+        <p className="source-error" role="alert">
+          暂时无法验证会话，网络恢复后会自动重试。
+        </p>
+      )}
       {syncing && (
         <section className="account-progress" role="status">
           <strong>{progress ? `正在读取：${progress.course}` : '正在获取课程列表…'}</strong>

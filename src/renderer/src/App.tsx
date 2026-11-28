@@ -14,6 +14,7 @@ import {
   ChevronRight,
   ListFilter,
   Pin,
+  PanelRight,
   Download,
   Upload,
   Check,
@@ -23,7 +24,9 @@ import {
 import type { Preferences, SyncProgress, Task, ViewState } from '../../shared/model';
 import { isUpcomingTask } from '../../shared/visibility';
 import { PortalConnection } from './PortalConnection';
-import { sortTasks } from '../../shared/priority';
+import { DesktopWidget } from './DesktopWidget';
+import { useWallClock } from './useWallClock';
+import { sortByDeadline, sortTasks } from '../../shared/priority';
 import { Dialog, IconButton, TaskCard, TaskForm } from './components';
 
 type Page = 'today' | 'week' | 'all' | 'completed' | 'sources' | 'settings';
@@ -57,7 +60,8 @@ export function App() {
   const [state, setState] = useState<ViewState | null>(null);
   const [page, setPage] = useState<Page>('today');
   const [query, setQuery] = useState('');
-  const [now, setNow] = useState(Date.now());
+  const now = useWallClock();
+  const [changingMode, setChangingMode] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [progress, setProgress] = useState<SyncProgress | null>(null);
   const [toast, setToast] = useState('');
@@ -76,12 +80,10 @@ export function App() {
     const offState = window.desktop.onState(setState);
     const offSync = window.desktop.onSync(setSyncing);
     const offProgress = window.desktop.onProgress(setProgress);
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
     return () => {
       offState();
       offSync();
       offProgress();
-      clearInterval(timer);
     };
   }, []);
   useEffect(() => {
@@ -135,10 +137,7 @@ export function App() {
   visible = visible.filter((task) =>
     `${task.title} ${task.course}`.toLowerCase().includes(query.toLowerCase()),
   );
-  visible =
-    sort === 'priority'
-      ? sortTasks(visible, now)
-      : [...visible].sort((a, b) => (a.dueAt ?? '9999').localeCompare(b.dueAt ?? '9999'));
+  visible = sort === 'priority' ? sortTasks(visible, now) : sortByDeadline(visible);
   const completed = completedTasks.length;
   const sources = state?.sources ?? [];
   const latest = sources
@@ -146,7 +145,13 @@ export function App() {
     .filter((value): value is string => !!value)
     .sort()
     .at(-1);
-  const sourceError = sources.some((source) => source.enabled && source.lastError);
+  const sourceError = sources.some(
+    (source) =>
+      source.enabled &&
+      (source.lastError ||
+        source.sessionStatus === 'expired' ||
+        source.sessionStatus === 'offline'),
+  );
   const completion =
     active.length + completed ? Math.round((completed / (active.length + completed)) * 100) : 0;
   const renderTask = (task: Task) => (
@@ -165,386 +170,441 @@ export function App() {
     />
   );
 
+  const desktopMode = state?.preferences.mode === 'desktop';
+  async function changeMode(mode: 'app' | 'desktop') {
+    setChangingMode(true);
+    try {
+      setState(await window.desktop.setMode(mode));
+    } catch (error) {
+      setToast(friendlyError(error));
+    } finally {
+      setChangingMode(false);
+    }
+  }
+
   return (
-    <div className="app-shell">
-      <header className="titlebar">
-        <div className="traffic-lights">
-          <button
-            className="red"
-            aria-label="隐藏到托盘"
-            onClick={() => {
-              void run(() => window.desktop.windowAction('hide'));
-            }}
-          />
-          <button
-            className="yellow"
-            aria-label="最小化"
-            onClick={() => {
-              void run(() => window.desktop.windowAction('minimize'));
-            }}
-          />
-          <button
-            className="green"
-            aria-label="切换最大化"
-            onClick={() => {
-              void run(() => window.desktop.windowAction('maximize'));
-            }}
-          />
-        </div>
-        <span className="window-title">
-          DDL Reminder {state?.testMode && <span>示例数据 · 测试环境</span>}
-        </span>
-        <IconButton
-          label="切换置顶"
-          className={state?.preferences.alwaysOnTop ? 'active' : ''}
-          onClick={() => {
-            if (state)
-              void run(() =>
-                window.desktop.setPreferences({
-                  ...state.preferences,
-                  alwaysOnTop: !state.preferences.alwaysOnTop,
-                }),
-              );
+    <div className={`app-shell ${desktopMode ? 'desktop-widget' : ''}`}>
+      {desktopMode && state ? (
+        <DesktopWidget
+          state={state}
+          now={now}
+          syncing={syncing}
+          progress={progress}
+          changingMode={changingMode}
+          onApp={() => {
+            void changeMode('app');
           }}
-        >
-          <Pin size={14} />
-        </IconButton>
-      </header>
-      <div className="workspace">
-        <aside className="sidebar">
-          <div className="brand">
-            <span className="brand-mark">
-              <Layers3 size={21} />
-            </span>
-            <div>
-              <strong>
-                DDL<span> / </span>
-              </strong>
-              <span className="brand-caption">少一点匆忙，多一点从容</span>
-            </div>
-          </div>
-          <button className="quick-add" onClick={() => setEditing('new')}>
-            <Plus size={16} />
-            <span>添加任务</span>
-            <span className="keycap">＋</span>
-          </button>
-          <span className="nav-caption">我的计划</span>
-          <nav aria-label="任务导航">
-            {navigation.map(({ id, label, icon: Icon }) => (
-              <button
-                key={id}
-                className={`nav-item ${page === id ? 'selected' : ''}`}
-                onClick={() => {
-                  setPage(id);
-                  setQuery('');
-                }}
-              >
-                <Icon size={17} />
-                <span>{label}</span>
-                <span className="nav-count">
-                  {id === 'today'
-                    ? dueToday.length
-                    : id === 'week'
-                      ? week.length
-                      : id === 'all'
-                        ? active.length
-                        : completed}
-                </span>
-              </button>
-            ))}
-          </nav>
-          <div className="sidebar-divider" />
-          <span className="nav-caption">工作空间</span>
-          <button
-            className={`nav-item ${page === 'sources' ? 'selected' : ''}`}
-            onClick={() => setPage('sources')}
-          >
-            <Globe2 size={17} />
-            <span>网页连接</span>
-            <span
-              className={`status-dot ${sourceError ? 'amber' : sources.length ? 'connected' : ''}`}
-            />
-          </button>
-          <button
-            className={`nav-item ${page === 'settings' ? 'selected' : ''}`}
-            onClick={() => setPage('settings')}
-          >
-            <Settings2 size={17} />
-            <span>偏好设置</span>
-          </button>
-          <div className="sidebar-bottom">
-            <div className="quiet-card">
-              <Leaf size={20} />
-              <p>
-                每完成一件小事，
-                <br />
-                都在靠近更好的自己。
-              </p>
-              <span>ONE THING AT A TIME</span>
-            </div>
-            <div className="profile">
-              <span className="avatar">我</span>
-              <div>
-                <strong>我的桌面</strong>
-                <small>本地存储 · 私人空间</small>
-              </div>
-              <span className="local-dot" />
-            </div>
-          </div>
-        </aside>
-        <main className="main-content">
-          <div className="page-top">
-            <div className="breadcrumb">
-              <span>我的工作空间</span>
-              <ChevronRight size={12} />
-              <strong>{titles[page]}</strong>
-            </div>
-            <span className="today-date">{dateFormat.format(new Date(now))}</span>
-          </div>
-          <div className="mobile-nav">
-            <select
-              aria-label="切换页面"
-              value={page}
-              onChange={(event) => setPage(event.target.value as Page)}
-            >
-              {Object.entries(titles).map(([id, title]) => (
-                <option key={id} value={id}>
-                  {title}
-                </option>
-              ))}
-            </select>
-            <button className="button primary" onClick={() => setEditing('new')}>
-              <Plus size={15} />
-              添加
-            </button>
-          </div>
-          {page === 'sources' ? (
-            <PortalConnection
-              source={sources[0]}
-              syncing={syncing}
-              progress={progress}
-              onSync={() => {
-                void sync();
-              }}
-              onLogin={() => {
-                void run(() => window.desktop.openSource());
-              }}
-            />
-          ) : page === 'settings' && state ? (
-            <Settings preferences={state.preferences} run={run} toast={setToast} />
-          ) : (
-            <>
-              <section className="hero">
-                <div>
-                  <span className="eyebrow">
-                    <span className="tiny-star">✦</span> A LITTLE FOCUS, A LOT OF POSSIBILITY
-                  </span>
-                  <h1>
-                    {page === 'today' ? (
-                      <>
-                        把时间，留给<span>重要的事。</span>
-                      </>
-                    ) : (
-                      titles[page]
-                    )}
-                  </h1>
-                  <p>
-                    {page === 'today'
-                      ? '不必记住所有截止日期。专注眼前这一步就好。'
-                      : page === 'week'
-                        ? '提前一点准备，让接下来的一周更从容。'
-                        : page === 'completed'
-                          ? '每一个完成，都值得被看见。'
-                          : '所有安排，在这里清晰可见。'}
-                  </p>
-                </div>
-                <div className="hero-art" aria-hidden="true">
-                  <div className="orbit" />
-                  <span className="art-star star-one">✦</span>
-                  <div className="calendar-art">
-                    <span>NEXT UP</span>
-                    <strong>
-                      {new Intl.DateTimeFormat('en', {
-                        timeZone: 'Asia/Shanghai',
-                        day: '2-digit',
-                      }).format(new Date(now))}
-                    </strong>
-                    <div>
-                      <i />
-                      <i />
-                      <i />
-                      <i />
-                    </div>
-                  </div>
-                  <span className="art-star star-two">✧</span>
-                </div>
-              </section>
-              <section className="stats" aria-label="任务概览">
-                <button onClick={() => setPage('today')} className="stat-card">
-                  <span className="stat-icon lavender">
-                    <CalendarDays size={18} />
-                  </span>
-                  <div>
-                    <span>今日待办</span>
-                    <strong>
-                      {dueToday.length}
-                      <small> 件</small>
-                    </strong>
-                  </div>
-                  <ArrowUpRight size={14} />
-                </button>
-                <button onClick={() => setPage('week')} className="stat-card">
-                  <span className="stat-icon peach">
-                    <ClockIcon />
-                  </span>
-                  <div>
-                    <span>七天内截止</span>
-                    <strong>
-                      {week.length}
-                      <small> 件</small>
-                    </strong>
-                  </div>
-                  <ArrowUpRight size={14} />
-                </button>
-                <button onClick={() => setPage('completed')} className="stat-card">
-                  <span className="stat-icon mint">
-                    <CircleCheck size={18} />
-                  </span>
-                  <div>
-                    <span>已完成</span>
-                    <strong>
-                      {completed}
-                      <small> 件</small>
-                    </strong>
-                  </div>
-                  <span className="completion-mini">{completion}%</span>
-                </button>
-              </section>
-              <section className="task-section">
-                <header className="section-heading">
-                  <div>
-                    <h2>
-                      {page === 'today' ? '今天，专注这些' : titles[page]}
-                      <span className="count-badge">{visible.length}</span>
-                    </h2>
-                  </div>
-                  <button className="button text" onClick={() => setEditing('new')}>
-                    <Plus size={15} />
-                    新任务
-                  </button>
-                </header>
-                <div className="list-toolbar">
-                  <div className="list-tabs">
-                    <span className="list-tab active">
-                      <Layers3 size={13} />
-                      任务列表
-                    </span>
-                  </div>
-                  <div className="list-tools">
-                    <label className="search-box">
-                      <Search size={14} />
-                      <input
-                        aria-label="搜索任务"
-                        placeholder="搜索任务…"
-                        value={query}
-                        onChange={(event) => setQuery(event.target.value)}
-                      />
-                    </label>
-                    <label className="sort-select">
-                      <ListFilter size={14} />
-                      <select
-                        aria-label="排序方式"
-                        value={sort}
-                        onChange={(event) => setSort(event.target.value as 'priority' | 'date')}
-                      >
-                        <option value="priority">优先级</option>
-                        <option value="date">截止时间</option>
-                      </select>
-                    </label>
-                  </div>
-                </div>
-                <div className="task-list">
-                  {visible.length ? (
-                    visible.map(renderTask)
-                  ) : (
-                    <div className="empty-state">
-                      <span className="empty-icon">
-                        <CalendarDays size={28} strokeWidth={1.3} />
-                      </span>
-                      <h3>
-                        {query
-                          ? '没有找到匹配的任务'
-                          : page === 'completed'
-                            ? '完成的每一步，会留在这里'
-                            : page === 'today' && active.length
-                              ? '今天没有即将截止的任务'
-                              : '给重要的事，留一个位置'}
-                      </h3>
-                      <p>
-                        {query ? '试试其他关键词。' : '连接希冀自动同步，或添加你的第一项任务。'}
-                      </p>
-                      <div>
-                        <button className="button primary" onClick={() => setEditing('new')}>
-                          <Plus size={14} />
-                          添加任务
-                        </button>
-                        <button className="button secondary" onClick={() => setPage('sources')}>
-                          连接希冀
-                          <ArrowUpRight size={14} />
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </section>
-              {awaiting.length > 0 && page !== 'completed' && (
-                <button
-                  className="review-banner"
-                  onClick={() => {
-                    setPage('all');
-                    setQuery('');
-                  }}
-                >
-                  <span>
-                    <Bell size={15} />有 {awaiting.length} 项任务的截止时间待确认
-                  </span>
-                  <span>
-                    查看任务
-                    <ChevronRight size={14} />
-                  </span>
-                </button>
-              )}
-              <div className="bottom-note">
-                <button onClick={() => setPage('all')}>
-                  查看全部任务
-                  <ArrowUpRight size={12} />
-                </button>
-              </div>
-            </>
-          )}
-        </main>
-      </div>
-      <footer className="statusbar">
-        <button onClick={() => setPage('sources')}>
-          <span className={`status-dot ${sourceError ? 'amber' : latest ? 'connected' : ''}`} />
-          {syncing
-            ? '正在读取课程…'
-            : sourceError
-              ? '账号同步需要检查'
-              : latest
-                ? `上次同步 ${new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit' }).format(new Date(latest))}`
-                : '希冀账号尚未同步'}
-        </button>
-        <button
-          disabled={syncing || !sources.length}
-          onClick={() => {
+          onAdd={() => setEditing('new')}
+          onSync={() => {
             void sync();
           }}
-        >
-          <RefreshCw size={12} className={syncing ? 'spinning' : ''} />
-          同步课程
-        </button>
-      </footer>
+          onLogin={() => {
+            void run(() => window.desktop.openSource());
+          }}
+          onEdit={setEditing}
+          onDelete={setDeleting}
+          onOpen={(task) => {
+            void run(() => window.desktop.openTaskSource(task.id));
+          }}
+          onComplete={(task) => {
+            void run(() => window.desktop.completeTask(task.id, true));
+          }}
+        />
+      ) : (
+        <>
+          <header className="titlebar">
+            <div className="traffic-lights">
+              <button
+                className="red"
+                aria-label="隐藏到托盘"
+                onClick={() => {
+                  void run(() => window.desktop.windowAction('hide'));
+                }}
+              />
+              <button
+                className="yellow"
+                aria-label="最小化"
+                onClick={() => {
+                  void run(() => window.desktop.windowAction('minimize'));
+                }}
+              />
+              <button
+                className="green"
+                aria-label="切换最大化"
+                onClick={() => {
+                  void run(() => window.desktop.windowAction('maximize'));
+                }}
+              />
+            </div>
+            <span className="window-title">
+              DDL Reminder {state?.testMode && <span>示例数据 · 测试环境</span>}
+            </span>
+            <button
+              className="titlebar-mode"
+              aria-label="切换到桌面模式"
+              disabled={changingMode}
+              onClick={() => {
+                void changeMode('desktop');
+              }}
+            >
+              <PanelRight size={14} />
+              桌面模式
+            </button>
+            <IconButton
+              label="切换置顶"
+              className={state?.preferences.alwaysOnTop ? 'active' : ''}
+              onClick={() => {
+                if (state)
+                  void run(() =>
+                    window.desktop.setPreferences({
+                      ...state.preferences,
+                      alwaysOnTop: !state.preferences.alwaysOnTop,
+                    }),
+                  );
+              }}
+            >
+              <Pin size={14} />
+            </IconButton>
+          </header>
+          <div className="workspace">
+            <aside className="sidebar">
+              <div className="brand">
+                <span className="brand-mark">
+                  <Layers3 size={21} />
+                </span>
+                <div>
+                  <strong>
+                    DDL<span> / </span>
+                  </strong>
+                  <span className="brand-caption">少一点匆忙，多一点从容</span>
+                </div>
+              </div>
+              <button className="quick-add" onClick={() => setEditing('new')}>
+                <Plus size={16} />
+                <span>添加任务</span>
+                <span className="keycap">＋</span>
+              </button>
+              <span className="nav-caption">我的计划</span>
+              <nav aria-label="任务导航">
+                {navigation.map(({ id, label, icon: Icon }) => (
+                  <button
+                    key={id}
+                    className={`nav-item ${page === id ? 'selected' : ''}`}
+                    onClick={() => {
+                      setPage(id);
+                      setQuery('');
+                    }}
+                  >
+                    <Icon size={17} />
+                    <span>{label}</span>
+                    <span className="nav-count">
+                      {id === 'today'
+                        ? dueToday.length
+                        : id === 'week'
+                          ? week.length
+                          : id === 'all'
+                            ? active.length
+                            : completed}
+                    </span>
+                  </button>
+                ))}
+              </nav>
+              <div className="sidebar-divider" />
+              <span className="nav-caption">工作空间</span>
+              <button
+                className={`nav-item ${page === 'sources' ? 'selected' : ''}`}
+                onClick={() => setPage('sources')}
+              >
+                <Globe2 size={17} />
+                <span>网页连接</span>
+                <span
+                  className={`status-dot ${sourceError ? 'amber' : sources.length ? 'connected' : ''}`}
+                />
+              </button>
+              <button
+                className={`nav-item ${page === 'settings' ? 'selected' : ''}`}
+                onClick={() => setPage('settings')}
+              >
+                <Settings2 size={17} />
+                <span>偏好设置</span>
+              </button>
+              <div className="sidebar-bottom">
+                <div className="quiet-card">
+                  <Leaf size={20} />
+                  <p>
+                    每完成一件小事，
+                    <br />
+                    都在靠近更好的自己。
+                  </p>
+                  <span>ONE THING AT A TIME</span>
+                </div>
+                <div className="profile">
+                  <span className="avatar">我</span>
+                  <div>
+                    <strong>我的桌面</strong>
+                    <small>本地存储 · 私人空间</small>
+                  </div>
+                  <span className="local-dot" />
+                </div>
+              </div>
+            </aside>
+            <main className="main-content">
+              <div className="page-top">
+                <div className="breadcrumb">
+                  <span>我的工作空间</span>
+                  <ChevronRight size={12} />
+                  <strong>{titles[page]}</strong>
+                </div>
+                <span className="today-date">{dateFormat.format(new Date(now))}</span>
+              </div>
+              <div className="mobile-nav">
+                <select
+                  aria-label="切换页面"
+                  value={page}
+                  onChange={(event) => setPage(event.target.value as Page)}
+                >
+                  {Object.entries(titles).map(([id, title]) => (
+                    <option key={id} value={id}>
+                      {title}
+                    </option>
+                  ))}
+                </select>
+                <button className="button primary" onClick={() => setEditing('new')}>
+                  <Plus size={15} />
+                  添加
+                </button>
+              </div>
+              {page === 'sources' ? (
+                <PortalConnection
+                  source={sources[0]}
+                  syncing={syncing}
+                  progress={progress}
+                  onSync={() => {
+                    void sync();
+                  }}
+                  onLogin={() => {
+                    void run(() => window.desktop.openSource());
+                  }}
+                />
+              ) : page === 'settings' && state ? (
+                <Settings preferences={state.preferences} run={run} toast={setToast} />
+              ) : (
+                <>
+                  <section className="hero">
+                    <div>
+                      <span className="eyebrow">
+                        <span className="tiny-star">✦</span> A LITTLE FOCUS, A LOT OF POSSIBILITY
+                      </span>
+                      <h1>
+                        {page === 'today' ? (
+                          <>
+                            把时间，留给<span>重要的事。</span>
+                          </>
+                        ) : (
+                          titles[page]
+                        )}
+                      </h1>
+                      <p>
+                        {page === 'today'
+                          ? '不必记住所有截止日期。专注眼前这一步就好。'
+                          : page === 'week'
+                            ? '提前一点准备，让接下来的一周更从容。'
+                            : page === 'completed'
+                              ? '每一个完成，都值得被看见。'
+                              : '所有安排，在这里清晰可见。'}
+                      </p>
+                    </div>
+                    <div className="hero-art" aria-hidden="true">
+                      <div className="orbit" />
+                      <span className="art-star star-one">✦</span>
+                      <div className="calendar-art">
+                        <span>NEXT UP</span>
+                        <strong>
+                          {new Intl.DateTimeFormat('en', {
+                            timeZone: 'Asia/Shanghai',
+                            day: '2-digit',
+                          }).format(new Date(now))}
+                        </strong>
+                        <div>
+                          <i />
+                          <i />
+                          <i />
+                          <i />
+                        </div>
+                      </div>
+                      <span className="art-star star-two">✧</span>
+                    </div>
+                  </section>
+                  <section className="stats" aria-label="任务概览">
+                    <button onClick={() => setPage('today')} className="stat-card">
+                      <span className="stat-icon lavender">
+                        <CalendarDays size={18} />
+                      </span>
+                      <div>
+                        <span>今日待办</span>
+                        <strong>
+                          {dueToday.length}
+                          <small> 件</small>
+                        </strong>
+                      </div>
+                      <ArrowUpRight size={14} />
+                    </button>
+                    <button onClick={() => setPage('week')} className="stat-card">
+                      <span className="stat-icon peach">
+                        <ClockIcon />
+                      </span>
+                      <div>
+                        <span>七天内截止</span>
+                        <strong>
+                          {week.length}
+                          <small> 件</small>
+                        </strong>
+                      </div>
+                      <ArrowUpRight size={14} />
+                    </button>
+                    <button onClick={() => setPage('completed')} className="stat-card">
+                      <span className="stat-icon mint">
+                        <CircleCheck size={18} />
+                      </span>
+                      <div>
+                        <span>已完成</span>
+                        <strong>
+                          {completed}
+                          <small> 件</small>
+                        </strong>
+                      </div>
+                      <span className="completion-mini">{completion}%</span>
+                    </button>
+                  </section>
+                  <section className="task-section">
+                    <header className="section-heading">
+                      <div>
+                        <h2>
+                          {page === 'today' ? '今天，专注这些' : titles[page]}
+                          <span className="count-badge">{visible.length}</span>
+                        </h2>
+                      </div>
+                      <button className="button text" onClick={() => setEditing('new')}>
+                        <Plus size={15} />
+                        新任务
+                      </button>
+                    </header>
+                    <div className="list-toolbar">
+                      <div className="list-tabs">
+                        <span className="list-tab active">
+                          <Layers3 size={13} />
+                          任务列表
+                        </span>
+                      </div>
+                      <div className="list-tools">
+                        <label className="search-box">
+                          <Search size={14} />
+                          <input
+                            aria-label="搜索任务"
+                            placeholder="搜索任务…"
+                            value={query}
+                            onChange={(event) => setQuery(event.target.value)}
+                          />
+                        </label>
+                        <label className="sort-select">
+                          <ListFilter size={14} />
+                          <select
+                            aria-label="排序方式"
+                            value={sort}
+                            onChange={(event) => setSort(event.target.value as 'priority' | 'date')}
+                          >
+                            <option value="priority">优先级</option>
+                            <option value="date">截止时间</option>
+                          </select>
+                        </label>
+                      </div>
+                    </div>
+                    <div className="task-list">
+                      {visible.length ? (
+                        visible.map(renderTask)
+                      ) : (
+                        <div className="empty-state">
+                          <span className="empty-icon">
+                            <CalendarDays size={28} strokeWidth={1.3} />
+                          </span>
+                          <h3>
+                            {query
+                              ? '没有找到匹配的任务'
+                              : page === 'completed'
+                                ? '完成的每一步，会留在这里'
+                                : page === 'today' && active.length
+                                  ? '今天没有即将截止的任务'
+                                  : '给重要的事，留一个位置'}
+                          </h3>
+                          <p>
+                            {query
+                              ? '试试其他关键词。'
+                              : '连接希冀自动同步，或添加你的第一项任务。'}
+                          </p>
+                          <div>
+                            <button className="button primary" onClick={() => setEditing('new')}>
+                              <Plus size={14} />
+                              添加任务
+                            </button>
+                            <button className="button secondary" onClick={() => setPage('sources')}>
+                              连接希冀
+                              <ArrowUpRight size={14} />
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </section>
+                  {awaiting.length > 0 && page !== 'completed' && (
+                    <button
+                      className="review-banner"
+                      onClick={() => {
+                        setPage('all');
+                        setQuery('');
+                      }}
+                    >
+                      <span>
+                        <Bell size={15} />有 {awaiting.length} 项任务的截止时间待确认
+                      </span>
+                      <span>
+                        查看任务
+                        <ChevronRight size={14} />
+                      </span>
+                    </button>
+                  )}
+                  <div className="bottom-note">
+                    <button onClick={() => setPage('all')}>
+                      查看全部任务
+                      <ArrowUpRight size={12} />
+                    </button>
+                  </div>
+                </>
+              )}
+            </main>
+          </div>
+          <footer className="statusbar">
+            <button onClick={() => setPage('sources')}>
+              <span className={`status-dot ${sourceError ? 'amber' : latest ? 'connected' : ''}`} />
+              {syncing
+                ? '正在读取课程…'
+                : sourceError
+                  ? '账号同步需要检查'
+                  : latest
+                    ? `上次同步 ${new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit' }).format(new Date(latest))}`
+                    : '希冀账号尚未同步'}
+            </button>
+            <button
+              disabled={syncing || !sources.length}
+              onClick={() => {
+                void sync();
+              }}
+            >
+              <RefreshCw size={12} className={syncing ? 'spinning' : ''} />
+              同步课程
+            </button>
+          </footer>
+        </>
+      )}
       {toast && (
         <div className="toast" role="status" onClick={() => setToast('')}>
           {toast}
@@ -557,6 +617,7 @@ export function App() {
       )}
       {editing && (
         <TaskForm
+          minimal={desktopMode}
           task={editing === 'new' ? undefined : editing}
           onClose={() => setEditing(null)}
           onSave={async (input, id) => {

@@ -1,6 +1,8 @@
 import { _electron as electron, expect } from '@playwright/test';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { probeSession } from '../src/main/session-probe.mts';
 
 const root = resolve(import.meta.dirname, '..');
 const packaged = process.argv.includes('--packaged');
@@ -14,7 +16,7 @@ const errors = [];
 const due = new Date(Date.now() + 3_600_000);
 const chinaDue = new Date(due.getTime() + 8 * 3_600_000).toISOString().slice(0, 16);
 
-async function launch() {
+async function launch(desktop = false) {
   const instance = await electron.launch({
     ...(packaged
       ? { executablePath: join(root, 'release/win-unpacked/DDL Reminder.exe'), args: [] }
@@ -25,7 +27,11 @@ async function launch() {
   });
   const page = await instance.firstWindow();
   page.on('pageerror', (error) => errors.push(error.message));
-  await expect(page.getByRole('heading', { name: /把时间/ })).toBeVisible();
+  await expect(
+    desktop
+      ? page.getByLabel('桌面任务列表', { exact: true })
+      : page.getByRole('heading', { name: /把时间/ }),
+  ).toBeVisible();
   return { instance, page };
 }
 
@@ -231,12 +237,114 @@ try {
   await page.getByLabel('切换页面', { exact: true }).selectOption('all');
   await page.screenshot({ path: join(artifacts, 'desktop-compact.png') });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  // Native desktop parenting, minimal form, ordering, live countdown and mode restoration.
+  await page.getByRole('button', { name: '切换到桌面模式', exact: true }).click();
+  await expect(page.getByLabel('桌面任务列表', { exact: true })).toBeVisible();
+  const handle = await nativeWindow.evaluate((win) =>
+    win.getNativeWindowHandle().readBigUInt64LE().toString(),
+  );
+  const helper = packaged
+    ? join(root, 'release/win-unpacked/resources/desktop-helper/DesktopDock.exe')
+    : join(root, 'out/native/DesktopDock.exe');
+  expect(
+    execFileSync(helper, ['probe', handle, String(await application.evaluate(() => process.pid))], {
+      windowsHide: true,
+      encoding: 'utf8',
+    }).trim(),
+  ).toBe('attached');
+  const geometry = await application.evaluate(({ BrowserWindow, screen }) => {
+    const win = BrowserWindow.getAllWindows().find((win) => win.getTitle() === 'DDL Reminder');
+    return {
+      bounds: win.getBounds(),
+      display: screen.getDisplayMatching(win.getBounds()).workArea,
+      top: win.isAlwaysOnTop(),
+      resizable: win.isResizable(),
+    };
+  });
+  expect(geometry.top).toBe(false);
+  expect(geometry.resizable).toBe(false);
+  await page.setViewportSize({ width: 360, height: geometry.bounds.height });
+  await page.getByRole('button', { name: '添加任务', exact: true }).click();
+  await expect(page.getByLabel('备注', { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel('重要程度', { exact: true })).toHaveCount(0);
+  await page.getByLabel('任务名称', { exact: true }).fill('示例即将截止');
+  const shortDue = new Date(Math.ceil((Date.now() + 120_000) / 60_000) * 60_000);
+  await page
+    .locator('input[name="dueAt"]')
+    .fill(new Date(shortDue.getTime() + 8 * 3_600_000).toISOString().slice(0, 16));
+  await page.getByRole('button', { name: '保存任务', exact: true }).click();
+  await expect(page.locator('.widget-task-title').first()).toHaveText('示例即将截止');
+  await page.getByText('任务已保存', { exact: true }).click();
+  await page.screenshot({ path: join(artifacts, 'desktop-widget.png') });
+  const servicePage = application
+    .windows()
+    .find((candidate) => candidate.url().includes('/courselist.jsp'));
+  expect(await servicePage.evaluate(probeSession)).toBe(true);
+  await application.evaluate(async ({ session }) => {
+    const portal = session.fromPartition('persist:whu-portal');
+    await portal.protocol.unhandle('https');
+    await portal.protocol.handle(
+      'https',
+      () => new Response('<input type="password">', { headers: { 'content-type': 'text/html' } }),
+    );
+  });
+  // HTTP 200 alone must never be treated as a valid login.
+  expect(await servicePage.evaluate(probeSession)).toBe(false);
+  await application.evaluate(async ({ session }) => {
+    const portal = session.fromPartition('persist:whu-portal');
+    await portal.protocol.unhandle('https');
+    await portal.protocol.handle('https', () => new Response('', { status: 503 }));
+  });
+  expect(
+    await servicePage.evaluate(async (code) => {
+      try {
+        await (0, eval)(code)();
+        return false;
+      } catch {
+        return true;
+      }
+    }, `(${probeSession.toString()})`),
+  ).toBe(true);
+  const beforeClock = await page.evaluate(() => window.desktop.getState());
+  await page.clock.install({ time: new Date(shortDue.getTime() - 65_000) });
+  await page.clock.pauseAt(new Date(shortDue.getTime() - 65_000));
+  const countdown = page
+    .locator('.widget-task')
+    .filter({ hasText: '示例即将截止' })
+    .locator('time');
+  await page.clock.runFor(1000);
+  await expect(countdown).toHaveText('2 分钟后');
+  await page.clock.runFor(10_000);
+  await expect(countdown).toHaveText('54 秒后');
+  await page.clock.runFor(55_000);
+  await expect(page.getByRole('button', { name: '示例即将截止', exact: true })).toHaveCount(0);
+  const afterClock = await page.evaluate(() => window.desktop.getState());
+  expect(afterClock.sources[0].lastSyncedAt).toBe(beforeClock.sources[0].lastSyncedAt);
+  expect(afterClock.tasks.filter((task) => task.completed)).toHaveLength(1);
+  expect(afterClock.tasks.find((task) => task.title === '示例即将截止').dueAt).toBe(
+    shortDue.toISOString(),
+  );
+  await page.evaluate(async () => {
+    const state = await window.desktop.getState();
+    await window.desktop.deleteTask(state.tasks.find((task) => task.title === '示例即将截止').id);
+  });
+  await page.getByRole('button', { name: '切回 App 模式', exact: true }).click();
+  await expect(page.getByRole('button', { name: '切换到桌面模式', exact: true })).toBeVisible();
+  expect(
+    execFileSync(helper, ['probe', handle, String(await application.evaluate(() => process.pid))], {
+      windowsHide: true,
+      encoding: 'utf8',
+    }).trim(),
+  ).toBe('detached');
+  await page.getByRole('button', { name: '切换到桌面模式', exact: true }).click();
+  await expect(page.getByLabel('桌面任务列表', { exact: true })).toBeVisible();
   await application.close();
   application = undefined;
 
-  launched = await launch();
+  launched = await launch(true);
   application = launched.instance;
   page = launched.page;
+  await page.getByRole('button', { name: '切回 App 模式', exact: true }).click();
   const restored = await page.evaluate(() => window.desktop.getState());
   expect(restored.tasks).toHaveLength(5);
   expect(restored.tasks.find((task) => task.source === 'manual')).toMatchObject({
@@ -276,6 +384,11 @@ try {
           'preferences',
           'compact-layout',
           'restart-persistence',
+          'native-desktop-parenting-and-restore',
+          'minimal-desktop-form-and-ordering',
+          'live-countdown-and-expiry-without-sync',
+          'desktop-mode-restart',
+          'session-probe-valid-expired-and-offline',
         ],
         rendererErrors: errors,
       },

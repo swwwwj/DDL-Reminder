@@ -1,6 +1,6 @@
 {
   "name": "ddl-reminder",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A quiet desktop companion for deadlines.",
   "private": true,
   "author": "swwwwj",
@@ -10,8 +10,8 @@
     "url": "https://github.com/swwwwj/DDL-Reminder.git"
   },
   "scripts": {
-    "dev": "electron-vite dev",
-    "build": "npm run typecheck && electron-vite build",
+    "dev": "node scripts/build-native.mjs && electron-vite dev",
+    "build": "npm run typecheck && electron-vite build && node scripts/build-native.mjs",
     "start": "electron .",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --max-warnings=0",

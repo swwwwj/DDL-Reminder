@@ -54,6 +54,8 @@ describe('upcoming-only lists', () => {
       lastSyncedAt: null,
       lastError: null,
       lastCount: 0,
+      sessionStatus: 'unknown' as const,
+      sessionCheckedAt: null,
     };
     task.sourceId = source.id;
     task.sourceKey = 'business-id';

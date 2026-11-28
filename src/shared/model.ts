@@ -46,6 +46,8 @@ export const sourceSchema = sourceInputSchema.extend({
   expiredCount: z.number().int().min(0).optional(),
   unknownCount: z.number().int().min(0).optional(),
   submittedCount: z.number().int().min(0).optional(),
+  sessionStatus: z.enum(['unknown', 'active', 'expired', 'offline']).default('unknown'),
+  sessionCheckedAt: z.string().datetime().nullable().default(null),
 });
 export const preferencesSchema = z.object({
   opacity: z.number().min(0.65).max(1),
@@ -53,6 +55,7 @@ export const preferencesSchema = z.object({
   launchAtLogin: z.boolean(),
   notifications: z.boolean(),
   syncMinutes: z.number().int().min(5).max(120),
+  mode: z.enum(['app', 'desktop']).default('app'),
 });
 export const stateSchema = z.object({
   version: z.literal(1),
@@ -63,6 +66,7 @@ export const stateSchema = z.object({
   bounds: z
     .object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() })
     .optional(),
+  desktopDisplayId: z.number().optional(),
 });
 export type TaskInput = z.infer<typeof taskInputSchema>;
 export type Task = z.infer<typeof taskSchema>;
@@ -104,6 +108,7 @@ export interface DesktopApi {
   openSource(id?: string): Promise<void>;
   sync(): Promise<ViewState>;
   setPreferences(input: Preferences): Promise<ViewState>;
+  setMode(mode: Preferences['mode']): Promise<ViewState>;
   exportData(): Promise<boolean>;
   importData(): Promise<ViewState | null>;
   openTaskSource(id: string): Promise<void>;
@@ -123,6 +128,7 @@ export function initialState(): AppState {
       launchAtLogin: false,
       notifications: true,
       syncMinutes: 15,
+      mode: 'app',
     },
     notificationLedger: {},
   };

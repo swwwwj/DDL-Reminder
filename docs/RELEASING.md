@@ -2,7 +2,7 @@
 
 ## 可复现构建
 
-使用 Node.js 24 / npm 11 和仓库锁文件：
+使用 Windows x64、Node.js 24 / npm 11 和仓库锁文件；原生桌面辅助程序通过 Windows 自带 .NET Framework 4.x 的 csc.exe 编译：
 
 ```powershell
 npm ci

@@ -3,7 +3,7 @@ import { initialState, taskInputSchema, type Task } from '../src/shared/model';
 import { parseDeadline, parseSnapshot } from '../src/main/parser';
 import { reconcile } from '../src/main/reconcile';
 import { pendingReminders } from '../src/main/reminders';
-import { sortTasks } from '../src/shared/priority';
+import { dueLabel, sortByDeadline, sortTasks } from '../src/shared/priority';
 
 const now = '2026-11-27T08:00:00.000Z';
 const source = {
@@ -15,6 +15,8 @@ const source = {
   lastSyncedAt: null,
   lastError: null,
   lastCount: 0,
+  sessionStatus: 'unknown' as const,
+  sessionCheckedAt: null,
 };
 const snapshot = {
   title: '作业',
@@ -157,5 +159,22 @@ describe('priority and reminders', () => {
   it('rejects invalid user input at the process boundary', () => {
     expect(taskInputSchema.safeParse({ ...task(), title: '   ' }).success).toBe(false);
     expect(taskInputSchema.safeParse({ ...task(), estimatedHours: -1 }).success).toBe(false);
+  });
+});
+
+describe('wall clock deadlines', () => {
+  it('recomputes remaining time from the absolute deadline', () => {
+    const due = Date.parse(now) + 65_000;
+    expect(dueLabel(new Date(due).toISOString(), Date.parse(now))).toBe('2 分钟后');
+    expect(dueLabel(new Date(due).toISOString(), Date.parse(now) + 11_000)).toBe('54 秒后');
+    expect(dueLabel(new Date(due).toISOString(), due)).toBe('已截止');
+  });
+  it('sorts timestamps across offsets and puts undated tasks last', () => {
+    const items = [
+      task({ id: 'later', dueAt: '2026-12-01T10:00:00+08:00' }),
+      task({ id: 'unknown', dueAt: null }),
+      task({ id: 'earlier', dueAt: '2026-12-01T01:00:00Z' }),
+    ];
+    expect(sortByDeadline(items).map((item) => item.id)).toEqual(['earlier', 'later', 'unknown']);
   });
 });

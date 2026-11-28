@@ -28,6 +28,7 @@ import { PORTAL, PortalReader, validateSourceUrl } from './portal';
 import { Store } from './store';
 import { reconcile } from './reconcile';
 import { pendingReminders } from './reminders';
+import { attachToDesktop, detachFromDesktop } from './window-mode';
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'ddl', privileges: { standard: true, secure: true, supportFetchAPI: true } },
@@ -40,6 +41,8 @@ let tray: Tray | null = null;
 let quitting = false;
 let syncing = false;
 let syncTimer: ReturnType<typeof setInterval> | undefined;
+let modeApplying = false;
+let modeQueue: Promise<void> = Promise.resolve();
 let store: Store;
 const portal = new PortalReader();
 const uuid = z.string().uuid();
@@ -63,6 +66,91 @@ function showWindow(): void {
   mainWindow?.focus();
 }
 
+function configureTray(): void {
+  tray?.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: '显示 DDL Reminder', click: showWindow },
+      {
+        label: 'App 模式',
+        type: 'radio',
+        checked: store.state.preferences.mode === 'app',
+        click: () => {
+          void setWindowMode('app').catch(reportBackgroundError);
+        },
+      },
+      {
+        label: '桌面模式',
+        type: 'radio',
+        checked: store.state.preferences.mode === 'desktop',
+        click: () => {
+          void setWindowMode('desktop').catch(reportBackgroundError);
+        },
+      },
+      {
+        label: '同步希冀',
+        click: () => {
+          void synchronize().catch(reportBackgroundError);
+        },
+      },
+      { type: 'separator' },
+      { label: '退出', click: () => app.quit() },
+    ]),
+  );
+}
+
+function setWindowMode(mode: 'app' | 'desktop'): Promise<ViewState> {
+  const operation = modeQueue.then(async () => {
+    const win = mainWindow;
+    if (!win || win.isDestroyed()) throw new Error('应用窗口不可用。');
+    if (store.state.preferences.mode === mode) return view();
+    modeApplying = true;
+    try {
+      if (mode === 'desktop') {
+        store.state.bounds = win.getNormalBounds();
+        store.state.desktopDisplayId = screen.getDisplayMatching(win.getBounds()).id;
+        await attachToDesktop(win, store.state.desktopDisplayId);
+      } else {
+        await detachFromDesktop(
+          win,
+          store.state.bounds ?? { x: 40, y: 40, width: 1040, height: 760 },
+          store.state.preferences.alwaysOnTop,
+        );
+      }
+      store.state.preferences.mode = mode;
+      if (app.isPackaged && store.state.preferences.launchAtLogin)
+        app.setLoginItemSettings({
+          openAtLogin: true,
+          args: mode === 'desktop' ? [] : ['--hidden'],
+        });
+      configureTray();
+      const state = await persist();
+      if (mode === 'desktop') win.showInactive();
+      else showWindow();
+      return state;
+    } catch {
+      await detachFromDesktop(
+        win,
+        store.state.bounds ?? { x: 40, y: 40, width: 1040, height: 760 },
+        store.state.preferences.alwaysOnTop,
+      ).catch(() => undefined);
+      store.state.preferences.mode = 'app';
+      configureTray();
+      await persist();
+      showWindow();
+      throw new Error(
+        '无法连接 Windows 桌面，已恢复 App 模式。请确认资源管理器桌面正常运行后重试。',
+      );
+    } finally {
+      modeApplying = false;
+    }
+  });
+  modeQueue = operation.then(
+    () => undefined,
+    () => undefined,
+  );
+  return operation;
+}
+
 function accountSource(): Source {
   let source = store.state.sources[0];
   if (!source)
@@ -75,6 +163,8 @@ function accountSource(): Source {
       lastSyncedAt: null,
       lastError: null,
       lastCount: 0,
+      sessionStatus: 'unknown',
+      sessionCheckedAt: null,
     };
   if (source.url !== PORTAL) {
     source.lastSyncedAt = null;
@@ -108,6 +198,8 @@ async function synchronize(): Promise<ViewState> {
     reconcile(store.state, source, result.candidates, now);
     Object.assign(source, {
       lastSyncedAt: now,
+      sessionStatus: 'active',
+      sessionCheckedAt: now,
       lastCount: result.candidates.filter((item) => item.submissionStatus !== 'submitted').length,
       submittedCount: result.candidates.filter((item) => item.submissionStatus === 'submitted')
         .length,
@@ -124,6 +216,8 @@ async function synchronize(): Promise<ViewState> {
   } catch (error) {
     source.lastError =
       error instanceof Error ? error.message.slice(0, 1000) : '账号同步失败，请重试。';
+    source.sessionStatus = /登录/.test(source.lastError) ? 'expired' : 'offline';
+    source.sessionCheckedAt = new Date().toISOString();
     return await persist();
   } finally {
     syncing = false;
@@ -136,6 +230,19 @@ function configureSync(): void {
   syncTimer = setInterval(() => {
     void synchronize().catch(reportBackgroundError);
   }, store.state.preferences.syncMinutes * 60_000);
+}
+let maintainingSession = false;
+async function maintainSession(): Promise<void> {
+  const source = store.state.sources[0];
+  if (!source || syncing || maintainingSession) return;
+  maintainingSession = true;
+  try {
+    source.sessionStatus = await portal.keepAlive();
+    source.sessionCheckedAt = new Date().toISOString();
+    await persist();
+  } finally {
+    maintainingSession = false;
+  }
 }
 function reportBackgroundError(): void {
   mainWindow?.webContents.send('state:changed', view());
@@ -222,17 +329,22 @@ function registerIpc(): void {
   handle('preferences:set', async (input) => {
     const preferences = preferencesSchema.parse(input);
     preferences.opacity = 1;
+    preferences.mode = store.state.preferences.mode;
     if (preferences.launchAtLogin !== store.state.preferences.launchAtLogin) {
       if (!app.isPackaged && preferences.launchAtLogin)
         throw new Error('开机启动仅在安装版中可用。');
-      app.setLoginItemSettings({ openAtLogin: preferences.launchAtLogin, args: ['--hidden'] });
+      app.setLoginItemSettings({
+        openAtLogin: preferences.launchAtLogin,
+        args: preferences.mode === 'desktop' ? [] : ['--hidden'],
+      });
     }
     store.state.preferences = preferences;
     mainWindow?.setOpacity(1);
-    mainWindow?.setAlwaysOnTop(preferences.alwaysOnTop);
+    mainWindow?.setAlwaysOnTop(preferences.mode === 'app' && preferences.alwaysOnTop);
     configureSync();
     return persist();
   });
+  handle('window:mode', (value) => setWindowMode(z.enum(['app', 'desktop']).parse(value)));
   handle('data:export', async () => {
     const result = await dialog.showSaveDialog({
       title: '导出任务备份',
@@ -357,7 +469,14 @@ async function createWindow(): Promise<void> {
   const rememberBounds = () => {
     if (boundsTimer) clearTimeout(boundsTimer);
     boundsTimer = setTimeout(() => {
-      if (mainWindow && !mainWindow.isMaximized() && !mainWindow.isMinimized()) {
+      if (
+        mainWindow &&
+        !mainWindow.isDestroyed() &&
+        store.state.preferences.mode === 'app' &&
+        !modeApplying &&
+        !mainWindow.isMaximized() &&
+        !mainWindow.isMinimized()
+      ) {
         store.state.bounds = mainWindow.getBounds();
         void store.save().catch(reportBackgroundError);
       }
@@ -366,11 +485,27 @@ async function createWindow(): Promise<void> {
   mainWindow.on('move', rememberBounds);
   mainWindow.on('resize', rememberBounds);
   mainWindow.once('ready-to-show', () => {
-    if (!process.argv.includes('--hidden')) showWindow();
+    if (store.state.preferences.mode === 'app' && !process.argv.includes('--hidden')) showWindow();
   });
   if (process.env.ELECTRON_RENDERER_URL && !app.isPackaged)
     await mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);
   else await mainWindow.loadURL('ddl://desktop/index.html');
+  if (store.state.preferences.mode === 'desktop') {
+    modeApplying = true;
+    try {
+      await attachToDesktop(mainWindow, store.state.desktopDisplayId);
+      mainWindow.showInactive();
+    } catch {
+      await detachFromDesktop(mainWindow, bounds, store.state.preferences.alwaysOnTop).catch(
+        () => undefined,
+      );
+      store.state.preferences.mode = 'app';
+      await persist();
+      showWindow();
+    } finally {
+      modeApplying = false;
+    }
+  }
 }
 
 if (singleInstance) {
@@ -409,25 +544,30 @@ if (singleInstance) {
       Menu.setApplicationMenu(null);
       tray = new Tray(nativeImage.createFromPath(iconPath()).resize({ width: 24, height: 24 }));
       tray.setToolTip('DDL Reminder');
-      tray.setContextMenu(
-        Menu.buildFromTemplate([
-          { label: '显示 DDL Reminder', click: showWindow },
-          {
-            label: '同步网页',
-            click: () => {
-              void synchronize().catch(reportBackgroundError);
-            },
-          },
-          { type: 'separator' },
-          { label: '退出', click: () => app.quit() },
-        ]),
-      );
+      configureTray();
+      let displayTimer: ReturnType<typeof setTimeout> | undefined;
+      const redock = () => {
+        if (displayTimer) clearTimeout(displayTimer);
+        displayTimer = setTimeout(() => {
+          if (
+            mainWindow &&
+            !mainWindow.isDestroyed() &&
+            store.state.preferences.mode === 'desktop' &&
+            !modeApplying
+          )
+            void attachToDesktop(mainWindow, store.state.desktopDisplayId).catch(
+              reportBackgroundError,
+            );
+        }, 250);
+      };
+      screen.on('display-metrics-changed', redock);
+      screen.on('display-added', redock);
+      screen.on('display-removed', redock);
       tray.on('double-click', showWindow);
       configureSync();
       setInterval(() => {
-        if (store.state.sources[0]?.lastSyncedAt)
-          void portal.keepAlive().catch(reportBackgroundError);
-      }, 8 * 60_000);
+        void maintainSession().catch(reportBackgroundError);
+      }, 60_000);
       setInterval(() => {
         void notifyDue().catch(reportBackgroundError);
       }, 60_000);

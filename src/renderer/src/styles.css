@@ -1565,3 +1565,205 @@ svg {
   color: #897197;
   font-size: 10px;
 }
+
+.mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #79648f;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.desktop-widget {
+  border-color: #e4deeb;
+  border-radius: 12px;
+  box-shadow: none;
+  background: #f9f8fc;
+}
+.widget-content {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.widget-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+  height: 54px;
+  padding: 0 15px;
+  background: #f0edf5;
+  border-bottom: 1px solid #e5e0eb;
+}
+.widget-header strong {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.widget-header strong span {
+  color: #96849f;
+  font-size: 11px;
+  font-weight: 500;
+}
+.widget-header > div {
+  display: flex;
+  gap: 3px;
+}
+.widget-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #d3c9df transparent;
+  padding: 0 14px;
+}
+.widget-task {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border-bottom: 1px solid #eae5ef;
+  padding: 17px 0;
+}
+.desktop-widget .check-button {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  margin-top: 19px;
+}
+.widget-task-body {
+  flex: 1;
+  min-width: 0;
+}
+.widget-course {
+  display: block;
+  font-size: 10px;
+  color: #a08aac;
+  margin-bottom: 4px;
+  padding-right: 28px;
+}
+.widget-task-title {
+  display: block;
+  text-align: left;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.widget-task-time {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  margin-top: 7px;
+  font-size: 10px;
+  color: #9a92a5;
+  font-variant-numeric: tabular-nums;
+}
+.widget-task-time time {
+  color: #9273aa;
+}
+.widget-row-actions {
+  display: flex;
+  position: absolute;
+  right: -4px;
+  top: 10px;
+  opacity: 0;
+}
+.widget-task:hover .widget-row-actions,
+.widget-task:focus-within .widget-row-actions {
+  opacity: 1;
+}
+.widget-row-actions .icon-button {
+  width: 23px;
+  height: 23px;
+  background: #f9f8fc;
+}
+.widget-empty {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  justify-content: center;
+  height: 160px;
+  gap: 14px;
+  color: #aaa0b4;
+  font-size: 12px;
+}
+.widget-empty button {
+  color: #8a6ba4;
+  font-size: 11px;
+}
+.widget-footer {
+  flex-shrink: 0;
+  padding: 12px 15px;
+  background: #f3f0f7;
+  border-top: 1px solid #e6e0ed;
+}
+.widget-sync-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #9c8eaa;
+  font-size: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.widget-footer-actions {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 11px;
+}
+.widget-footer-actions button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 0;
+  font-size: 11px;
+  color: #856a9a;
+}
+.widget-footer-actions .needs-login {
+  color: #b17a54;
+}
+.widget-test-label {
+  padding: 5px 15px;
+  font-size: 9px;
+  color: #a093ae;
+  border-bottom: 1px solid #eae5ef;
+}
+.desktop-widget .modal-backdrop {
+  padding: 10px;
+}
+.desktop-widget .dialog {
+  width: 100%;
+  max-height: calc(100vh - 20px);
+  overflow-y: auto;
+}
+.desktop-widget .dialog-header {
+  padding: 20px 18px 0;
+}
+.desktop-widget .dialog-header h2 {
+  font-size: 17px;
+}
+.desktop-widget .dialog-header .eyebrow {
+  display: none;
+}
+.desktop-widget .form {
+  padding: 18px;
+}
+.desktop-widget .form input {
+  min-width: 0;
+  width: 100%;
+}
+.desktop-widget .toast {
+  left: 12px;
+  right: 12px;
+  bottom: 100px;
+  transform: none;
+  width: auto;
+  font-size: 11px;
+}

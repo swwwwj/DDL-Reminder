@@ -15,6 +15,7 @@ const cookieSchema = z.object({
 
 /** Windows-protected session persistence. No plaintext credentials or portable exports. */
 export class SessionVault {
+  private writes: Promise<void> = Promise.resolve();
   constructor(private readonly file: string) {}
 
   async restore(session: Session): Promise<void> {
@@ -42,7 +43,13 @@ export class SessionVault {
     }
   }
 
-  async save(session: Session): Promise<void> {
+  save(session: Session): Promise<void> {
+    const result = this.writes.then(() => this.write(session));
+    this.writes = result.catch(() => undefined);
+    return result;
+  }
+
+  private async write(session: Session): Promise<void> {
     if (!safeStorage.isEncryptionAvailable()) return;
     const cookies = await session.cookies.get({});
     const schoolCookies = cookies.filter((cookie) =>

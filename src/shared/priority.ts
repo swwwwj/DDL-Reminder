@@ -19,9 +19,22 @@ export function sortTasks(tasks: Task[], now = Date.now()): Task[] {
 }
 export function dueLabel(dueAt: string | null, now = Date.now()): string {
   if (!dueAt) return '时间待确认';
-  const minutes = Math.ceil((Date.parse(dueAt) - now) / 60_000);
-  if (minutes < 0) return `已逾期 ${Math.max(1, Math.ceil(-minutes / 1440))} 天`;
-  if (minutes < 60) return `${minutes} 分钟后`;
-  if (minutes < 1440) return `${Math.ceil(minutes / 60)} 小时后`;
-  return `${Math.ceil(minutes / 1440)} 天后`;
+  const remaining = Date.parse(dueAt) - now;
+  if (remaining <= 0) return '已截止';
+  const seconds = Math.ceil(remaining / 1000);
+  if (seconds < 60) return `${seconds} 秒后`;
+  const minutes = Math.ceil(seconds / 60);
+  if (seconds < 3600) return `${minutes} 分钟后`;
+  const hours = Math.floor(seconds / 3600);
+  if (hours < 24) return `${hours} 小时 ${Math.floor((seconds % 3600) / 60)} 分后`;
+  return `${Math.floor(hours / 24)} 天 ${hours % 24} 小时后`;
+}
+
+export function sortByDeadline(tasks: Task[]): Task[] {
+  return [...tasks].sort(
+    (a, b) =>
+      (a.dueAt ? Date.parse(a.dueAt) : Infinity) - (b.dueAt ? Date.parse(b.dueAt) : Infinity) ||
+      a.createdAt.localeCompare(b.createdAt) ||
+      a.id.localeCompare(b.id),
+  );
 }

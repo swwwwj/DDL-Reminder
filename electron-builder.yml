@@ -5,7 +5,10 @@ directories:
 files:
   - out/**
   - package.json
+  - '!out/native/**'
 extraResources:
+  - from: out/native
+    to: desktop-helper
   - from: build/icon.png
     to: icon.png
 asar: true

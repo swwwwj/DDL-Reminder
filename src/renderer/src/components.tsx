@@ -182,10 +182,12 @@ function localDateTime(value: string | null): string {
 
 export function TaskForm({
   task,
+  minimal = false,
   onSave,
   onClose,
 }: {
   task?: Task;
+  minimal?: boolean;
   onSave: (input: TaskInput, id?: string) => Promise<void>;
   onClose: () => void;
 }) {
@@ -208,9 +210,11 @@ export function TaskForm({
                 title: String(data.get('title')),
                 course: String(data.get('course')),
                 dueAt: unknown ? null : new Date(`${due}:00+08:00`).toISOString(),
-                importance: data.get('importance') as TaskInput['importance'],
-                estimatedHours: Number(data.get('hours') || 0),
-                notes: String(data.get('notes')),
+                importance: (data.get('importance') ??
+                  task?.importance ??
+                  'normal') as TaskInput['importance'],
+                estimatedHours: Number(data.get('hours') ?? task?.estimatedHours ?? 0),
+                notes: String(data.get('notes') ?? task?.notes ?? ''),
               },
               task?.id,
             );
@@ -260,47 +264,51 @@ export function TaskForm({
           />
           暂不确定截止时间
         </label>
-        <div className="form-grid">
+        {!minimal && (
+          <div className="form-grid">
+            <label>
+              重要程度
+              <select
+                aria-label="重要程度"
+                name="importance"
+                defaultValue={task?.importance ?? 'normal'}
+              >
+                <option value="normal">普通</option>
+                <option value="high">重要</option>
+                <option value="critical">非常重要</option>
+              </select>
+            </label>
+            <label>
+              预计耗时（小时）
+              <input
+                type="number"
+                name="hours"
+                min="0"
+                max="1000"
+                step="0.5"
+                defaultValue={task?.estimatedHours ?? 0}
+              />
+            </label>
+          </div>
+        )}
+        {!minimal && (
           <label>
-            重要程度
-            <select
-              aria-label="重要程度"
-              name="importance"
-              defaultValue={task?.importance ?? 'normal'}
-            >
-              <option value="normal">普通</option>
-              <option value="high">重要</option>
-              <option value="critical">非常重要</option>
-            </select>
-          </label>
-          <label>
-            预计耗时（小时）
-            <input
-              type="number"
-              name="hours"
-              min="0"
-              max="1000"
-              step="0.5"
-              defaultValue={task?.estimatedHours ?? 0}
+            备注
+            <textarea
+              name="notes"
+              rows={3}
+              maxLength={5000}
+              defaultValue={task?.notes}
+              placeholder="提交要求、准备事项……"
             />
           </label>
-        </div>
-        <label>
-          备注
-          <textarea
-            name="notes"
-            rows={3}
-            maxLength={5000}
-            defaultValue={task?.notes}
-            placeholder="提交要求、准备事项……"
-          />
-        </label>
+        )}
         {task?.source === 'web' && (
           <p className="notice">
             网页再次同步时会更新标题和截止时间；重要程度、耗时、备注和完成状态由你管理。
           </p>
         )}
-        {task?.evidence && (
+        {!minimal && task?.evidence && (
           <details className="evidence">
             <summary>查看识别原文</summary>
             <p>{task.evidence}</p>

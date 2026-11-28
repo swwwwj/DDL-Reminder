@@ -7,9 +7,11 @@
 | [Google TypeScript Style Guide](https://google.github.io/styleguide/tsguide.html)   | 明确的领域类型、描述性命名、模块职责划分、优先 `const`、避免 `any`；边界使用 `unknown` 后校验 |
 | [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/)        | 类型与可选作用域、明确描述、仓库提交钩子及历史检查脚本                                        |
 | [Electron Security](https://www.electronjs.org/docs/latest/tutorial/security)       | 沙箱、上下文隔离、远程页面无 Node 权限、窄 IPC 接口、发送者校验及导航白名单                   |
-| [Electron BrowserWindow](https://www.electronjs.org/docs/latest/api/browser-window) | 透明窗口、窗口状态及本机通知能力按官方接口实现                                                |
+| [Electron BrowserWindow](https://www.electronjs.org/docs/latest/api/browser-window) | 实色窗口、模式切换与窗口状态按官方接口实现                                                    |
 
-查阅日期：2026-11-27。工具链版本以 `package-lock.json` 为准。
+| [Microsoft SetParent](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setparent) | 桌面父窗口、WS_CHILD / WS_POPUP 样式切换及跨进程 DPI 限制 |
+
+查阅日期：2026-11-27；桌面模式窗口接口补充查阅于 2026-11-28。工具链版本以 `package-lock.json` 为准。
 
 ## 自动约束
 
